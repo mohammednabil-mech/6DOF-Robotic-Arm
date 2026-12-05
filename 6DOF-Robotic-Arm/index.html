@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>6-DOF Robotic Arm Simulator</title>
+    <meta name="description" content="Interactive 6-DOF robotic arm simulator with forward/inverse kinematics, DH parameters, trajectories and workspace." />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo">⚙</span>
+          <div><strong>6-DOF Robotic Arm Simulator</strong><span class="sub">FK · IK · DH · Trajectory · Workspace</span></div>
+        </div>
+        <div class="top-actions">
+          <span id="status-pill" class="pill ok">Ready</span>
+          <button id="theme-btn" class="btn small" title="Toggle light / dark theme">☾ Dark</button>
+          <button id="bottom-btn" class="btn small" title="Collapse / expand the bottom panel">▾ Panel</button>
+        </div>
+      </header>
+      <main class="layout">
+        <aside id="left" class="sidebar"></aside>
+        <section id="viewport" class="viewport"></section>
+        <aside id="right" class="sidebar"></aside>
+      </main>
+      <section id="bottom" class="bottom">
+        <nav class="tabs" id="tabs"></nav>
+        <div class="tab-body" id="tab-body"></div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
