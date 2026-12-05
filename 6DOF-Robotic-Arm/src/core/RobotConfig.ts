@@ -41,10 +41,10 @@ export const JOINT_INFO = [
 export const ROBOT_ASSUMPTIONS: string[] = [
   'Generic 6-axis industrial arm with a spherical wrist (axes z3, z4, z5 intersect at the wrist centre).',
   'All joints are revolute. Lengths in metres, angles in radians internally (degrees in the UI).',
-  'Standard (distal) DH convention only: A_i = Rz(θ)·Tz(d)·Tx(a)·Rx(α); θ_i = q_i + offset_i.',
+  'Standard (distal) DH convention only: ^{i−1}T_i = Rz(θ_i)·Tz(d_i)·Tx(a_i)·Rx(α_i); θ_i = q_i + offset_i.',
   'World frame = base frame (z up, x forward). The visual model is built from the DH table itself, so geometry and kinematics cannot drift apart.',
   'Zero pose (q = 0): upper arm vertical, forearm and tool pointing along +x. TCP = (0.67, 0, 0.85) m.',
-  'Roll/Pitch/Yaw: R = Rz(yaw)·Ry(pitch)·Rx(roll), fixed (world) axes.',
+  'RPY orientation uses fixed world axes: R = Rz(ψ)·Ry(θ)·Rx(φ), where φ is roll, θ is pitch, and ψ is yaw. The target pose is ^0T_TCP.',
   'Link masses, dynamics, collisions and self-collision are NOT modelled.',
 ];
 
@@ -70,7 +70,7 @@ export function createDefaultConfig(): RobotConfig {
       jointRadius: [0.12, 0.085, 0.07, 0.065, 0.05, 0.04],
       jointLength: [0.16, 0.14, 0.12, 0.1, 0.1, 0.06],
       linkRadius: [0.07, 0.07, 0.055, 0.05, 0.04, 0.03],
-      jointColors: ['#ef4444', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ec4899'],
+      jointColors: ['#3f4654', '#3f4654', '#3f4654', '#3f4654', '#3f4654', '#3f4654'],
       linkColor: '#f97316',
       jointBodyColor: '#3f4654',
       baseColor: '#4b5563',

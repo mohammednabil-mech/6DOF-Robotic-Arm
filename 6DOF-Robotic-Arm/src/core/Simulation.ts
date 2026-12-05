@@ -15,6 +15,7 @@ export interface LogEntry { time: number; level: 'info' | 'warn' | 'error'; mess
 
 export interface SimEvents {
   joints: number[];
+  gripper: number;
   config: RobotConfig;
   ik: IKResult | null;
   target: IKTarget;
@@ -37,6 +38,7 @@ export class Simulation extends Emitter<SimEvents> {
   status: StatusInfo = { label: 'Ready', level: 'ok' };
   readonly logs: LogEntry[] = [];
   private glide: { from: number[]; to: number[]; t: number; dur: number } | null = null;
+  private gripperOpening = 70;
 
   constructor(config: RobotConfig = createDefaultConfig()) {
     super();
@@ -50,6 +52,7 @@ export class Simulation extends Emitter<SimEvents> {
   get q(): number[] { return this.robot.q; }
   get fk(): FKResult { return this.robot.fk(); }
   get config(): RobotConfig { return this.robot.config; }
+  get gripper(): number { return this.gripperOpening; }
 
   // ---- logging / status -------------------------------------------------
   log(level: LogEntry['level'], message: string): void {
@@ -83,6 +86,13 @@ export class Simulation extends Emitter<SimEvents> {
     this.glide = null;
     const hit = this.applyAngles(q);
     if (hit.length) this.log('warn', `Clamped to limits: ${hit.map((i) => `J${i + 1}`).join(', ')}.`);
+  }
+
+  setGripper(openPercent: number): void {
+    const value = Math.max(0, Math.min(100, openPercent));
+    if (!Number.isFinite(value)) return;
+    this.gripperOpening = value;
+    this.emit('gripper', value);
   }
 
   glideTo(q: readonly number[], duration = 0.8): void {

@@ -29,13 +29,13 @@ export interface DHRow {
 export type DHField = 'thetaOffset' | 'd' | 'a' | 'alpha';
 
 export const DH_CONVENTION_TEXT =
-  'Standard (distal) DH: A_i = Rz(θ_i)·Tz(d_i)·Tx(a_i)·Rx(α_i), θ_i = q_i + offset_i. Joint i rotates about z_{i−1}.';
+  'Standard (distal) Denavit–Hartenberg: ^{i−1}T_i = Rz(θ_i) Tz(d_i) Tx(a_i) Rx(α_i), with θ_i = q_i + offset_i. Joint i rotates about z_{i−1}.';
 
 export const DH_MATRIX_FORMULA = [
-  '⎡ cosθ  −sinθ·cosα   sinθ·sinα   a·cosθ ⎤',
-  '⎢ sinθ   cosθ·cosα  −cosθ·sinα   a·sinθ ⎥',
-  '⎢  0        sinα         cosα        d   ⎥',
-  '⎣  0         0            0          1   ⎦',
+  '⎡ cos θᵢ   −sin θᵢ cos αᵢ   sin θᵢ sin αᵢ   aᵢ cos θᵢ ⎤',
+  '⎢ sin θᵢ    cos θᵢ cos αᵢ  −cos θᵢ sin αᵢ   aᵢ sin θᵢ ⎥',
+  '⎢   0            sin αᵢ          cos αᵢ          dᵢ       ⎥',
+  '⎣   0              0               0             1       ⎦',
 ].join('\n');
 
 export function dhMatrix(row: DHRow, q: number): Mat4 {

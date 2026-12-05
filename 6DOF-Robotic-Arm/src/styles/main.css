@@ -77,6 +77,9 @@ h4 { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
 .field-error { color: var(--err); font-size: 12px; min-height: 0; }
 .details { margin-top: 8px; } .details summary { cursor: pointer; color: var(--muted); }
 .assumptions { padding-left: 18px; margin: 8px 0 0; color: var(--muted); } .assumptions li { margin: 4px 0; }
+.robot-assumptions { font-size: 12px; line-height: 1.55; }
+.robot-assumption-equation { font-family: Georgia, 'Times New Roman', serif; }
+.robot-assumption-equation sup { font-size: 9px; }
 
 /* ===== Joints ===== */
 .joint-list { display: flex; flex-direction: column; gap: 10px; }
@@ -84,6 +87,10 @@ h4 { margin: 0 0 8px; font-size: 12px; color: var(--muted); font-weight: 600; }
 .joint-head { display: flex; align-items: center; gap: 6px; }
 .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
 .joint-limits { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.gripper-control { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border); }
+.gripper-head { display: flex; align-items: center; gap: 6px; }
+.gripper-value { color: var(--muted); font-size: 12px; }
+.gripper-actions { display: flex; justify-content: space-between; gap: 6px; }
 .badge { font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 4px; }
 .badge.warn { background: var(--warn); color: #fff; }
 
@@ -121,6 +128,24 @@ table.dh th, table.dh td { padding: 3px 8px; text-align: right; border-bottom: 1
 table.dh thead th { color: var(--muted); font-weight: 600; font-size: 12px; text-align: right; }
 table.dh tbody th { text-align: left; color: var(--muted); }
 .formula { font-family: var(--mono); background: var(--panel-2); border: 1px solid var(--border); border-radius: 7px; padding: 10px; overflow-x: auto; margin: 6px 0; }
+.ik-target-note { display: grid; grid-template-columns: 82px 1fr; gap: 5px 8px; margin: 8px 0; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); font-size: 12px; }
+.ik-target-note strong { color: var(--accent); }
+.ik-target-equation, .ik-orientation-equation { grid-column: 1 / -1; font-family: Georgia, 'Times New Roman', serif; line-height: 1.6; }
+.ik-target-equation { font-size: 16px; }
+.ik-orientation-equation { font-size: 15px; }
+.ik-target-equation sup { font-size: 9px; }
+.ik-target-description { grid-column: 1 / -1; color: var(--muted); }
+.ik-axis-note { margin-left: 8px; color: var(--muted); font-family: var(--sans); font-size: 11px; }
+.ik-variable-key { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); }
+.dh-convention { display: grid; grid-template-columns: 82px 1fr; gap: 4px 8px; padding: 8px 10px; margin: 6px 0; border: 1px solid var(--border); border-radius: 7px; background: var(--panel-2); font-size: 12px; }
+.dh-convention strong { color: var(--accent); align-self: start; }
+.dh-convention-name { font-weight: 600; }
+.dh-equation { grid-column: 1 / -1; font-family: Georgia, 'Times New Roman', serif; font-size: 15px; line-height: 1.7; white-space: normal; }
+.dh-equation-secondary { font-size: 14px; color: var(--muted); }
+.dh-description { grid-column: 1 / -1; color: var(--muted); }
+.math-transform { font-family: Georgia, 'Times New Roman', serif; }
+.math-transform sup { font-size: 9px; margin-right: 1px; }
+.math-subscript { font-family: Georgia, 'Times New Roman', serif; font-size: 10px; vertical-align: sub; }
 
 .matrices { display: flex; flex-direction: column; gap: 14px; }
 .mat-grid { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -130,6 +155,9 @@ table.dh tbody th { text-align: left; color: var(--muted); }
 .mat table { border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
 .mat td { padding: 1px 6px; text-align: right; } .mat td.pos { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .mat.big table { font-size: 13px; }
+.matrix-transform, .matrix-section-title { font-family: Georgia, 'Times New Roman', serif; }
+.matrix-transform sup, .matrix-section-title sup { font-size: 9px; }
+.matrix-transform sub, .matrix-section-title sub { font-size: 10px; }
 
 .calc { display: flex; gap: 28px; flex-wrap: wrap; }
 .calc-col { min-width: 230px; } .calc-col.grow { flex: 1; min-width: 300px; }

@@ -17,6 +17,7 @@ export class RobotModel {
   /** frames[0] = base frame (root) … frames[6] = tool frame. */
   readonly frames: THREE.Object3D[] = [];
   private rotNodes: THREE.Object3D[] = [];
+  private gripperFingers: THREE.Mesh[] = [];
   private config: RobotConfig;
   private frameViz: CoordinateFrames;
 
@@ -40,6 +41,15 @@ export class RobotModel {
 
   setFramesVisible(v: boolean): void { this.frameViz.setVisible(v); }
 
+  /** Sets the two-finger gripper opening; 0 is closed and 100 is fully open. */
+  setGripperOpening(openPercent: number): void {
+    const opening = Math.max(0, Math.min(100, openPercent)) / 100;
+    const fingerOffset = 0.012 + opening * 0.043;
+    this.gripperFingers.forEach((finger, i) => {
+      finger.position.y = (i === 0 ? -1 : 1) * fingerOffset;
+    });
+  }
+
   /** World matrix of DH frame i relative to the robot root (call after setJointAngles). */
   frameMatrix(i: number): THREE.Matrix4 {
     this.root.updateMatrixWorld(true);
@@ -60,6 +70,7 @@ export class RobotModel {
     this.root.clear();
     this.frames.length = 0;
     this.rotNodes = [];
+    this.gripperFingers = [];
   }
 
   private std(color: string, metalness = 0.35, roughness = 0.45): THREE.MeshStandardMaterial {
@@ -154,6 +165,7 @@ export class RobotModel {
       const f = this.box(0.02, 0.012, 0.05, accent);
       f.position.set(0, s * 0.04, -0.025);
       dNode.add(f);
+      this.gripperFingers.push(f);
     }
     const tcp = new THREE.Mesh(new THREE.SphereGeometry(0.01, 16, 12), new THREE.MeshBasicMaterial({ color: '#22d3ee' }));
     dNode.add(tcp);

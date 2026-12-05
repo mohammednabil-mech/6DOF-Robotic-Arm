@@ -52,13 +52,38 @@ export class JointControls {
       this.rows.push({ card, slider, num, minIn, maxIn, badge, err });
     });
 
+    const gripperValue = h('span', { class: 'gripper-value mono' }, `${sim.gripper}% open`);
+    const gripperSlider = h('input', {
+      type: 'range', min: 0, max: 100, step: 1, value: sim.gripper, class: 'slider',
+    });
+    gripperSlider.addEventListener('input', () => {
+      const value = parseFloat(gripperSlider.value);
+      sim.setGripper(value);
+      gripperValue.textContent = `${Math.round(value)}% open`;
+    });
+    sim.on('gripper', (value) => {
+      gripperSlider.value = String(value);
+      gripperValue.textContent = `${Math.round(value)}% open`;
+    });
+
     this.element = h('section', { class: 'card' },
       h('h3', {}, 'Joint control (forward kinematics)', tip('Drag a slider or type an angle. The FK is recomputed and the 3D model updates in real time.')),
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn', onclick: () => sim.zeroPose(), title: 'Set all joint angles to 0' }, 'Reset to zero'),
         h('button', { class: 'btn', onclick: () => sim.homePose(), title: 'Move to the ready pose' }, 'Home pose'),
         h('button', { class: 'btn', onclick: () => sim.randomPose(), title: 'Random pose inside the joint limits' }, 'Random')),
-      list);
+      list,
+      h('div', { class: 'gripper-control' },
+        h('div', { class: 'gripper-head' },
+          h('strong', {}, 'End-effector grip'),
+          h('span', { class: 'spacer' }),
+          gripperValue,
+          tip('0% closes the two-finger gripper; 100% fully opens it.')),
+        gripperSlider,
+        h('div', { class: 'gripper-actions' },
+          h('button', { class: 'btn small', onclick: () => sim.setGripper(0) }, 'Close'),
+          h('button', { class: 'btn small', onclick: () => sim.setGripper(100) }, 'Open')),
+      ));
 
     const throttled = rafThrottle(() => this.refresh());
     sim.on('joints', throttled);

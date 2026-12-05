@@ -34,13 +34,15 @@ const workspaceView = new WorkspaceView();
 sceneView.zUp.add(model.root, target.group, path.line, workspaceView.points);
 
 const syncModel = () => model.setJointAngles(sim.q);
+const syncGripper = () => model.setGripperOpening(sim.gripper);
 const syncTarget = () => target.setPose(sim.ikTarget.position, sim.ikTarget.rpy);
 const syncPath = () => path.setPoints(sim.trajectoryPath());
-syncModel(); syncTarget(); syncPath();
+syncModel(); syncGripper(); syncTarget(); syncPath();
 
 sim.on('joints', syncModel);
+sim.on('gripper', (opening) => model.setGripperOpening(opening));
 sim.on('target', syncTarget);
-sim.on('config', (c) => { model.rebuild(c); syncModel(); syncPath(); });
+sim.on('config', (c) => { model.rebuild(c); syncModel(); syncGripper(); syncPath(); });
 sim.on('ik', (r) => target.setState(!r ? 'idle' : r.status === 'converged' ? 'ok' : 'fail'));
 sim.on('workspace', (ws) => workspaceView.setSamples(ws));
 let lastWp = '';
