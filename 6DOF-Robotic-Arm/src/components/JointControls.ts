@@ -7,6 +7,7 @@ import { fmt, h, numberField, rafThrottle, tip } from './dom';
 interface Row {
   card: HTMLElement; slider: HTMLInputElement; num: HTMLInputElement;
   minIn: HTMLInputElement; maxIn: HTMLInputElement; badge: HTMLElement; err: HTMLElement;
+  actual: HTMLElement; commandedTick: HTMLElement;
 }
 
 /** Left sidebar: six joint sliders, numeric inputs, editable limits, reset buttons. */
@@ -24,8 +25,12 @@ export class JointControls {
       const maxIn = numberField({ value: 0, step: 1, cls: 'num tiny', title: 'Maximum limit (deg)' });
       const badge = h('span', { class: 'badge warn hidden' }, 'LIMIT');
       const err = h('div', { class: 'field-error' });
+      const actual = h('div', { class: 'joint-actual' });
+      const commandedTick = h('span', { class: 'commanded-tick hidden' });
+      const sliderWrap = h('div', { class: 'joint-slider-wrap' }, slider, commandedTick);
 
       slider.addEventListener('input', () => sim.setJoint(i, toRad(parseFloat(slider.value))));
+      slider.addEventListener('blur', () => this.refresh());
       num.addEventListener('change', () => {
         const v = parseFloat(num.value);
         if (!Number.isFinite(v)) { this.refresh(); return; }
@@ -45,11 +50,11 @@ export class JointControls {
           h('span', { class: 'dot', style: `background:${colors[i]}` }),
           h('strong', {}, info.id), h('span', { class: 'muted' }, info.label), tip(info.tip),
           h('span', { class: 'spacer' }), badge, num, h('span', { class: 'unit' }, '°')),
-        slider,
+        sliderWrap, actual,
         h('div', { class: 'joint-limits' }, h('span', { class: 'muted' }, 'limits'), minIn, h('span', { class: 'muted' }, '…'), maxIn, h('span', { class: 'unit' }, '°')),
         err);
       list.append(card);
-      this.rows.push({ card, slider, num, minIn, maxIn, badge, err });
+      this.rows.push({ card, slider, num, minIn, maxIn, badge, err, actual, commandedTick });
     });
 
     const gripperValue = h('span', { class: 'gripper-value mono' }, `${sim.gripper}% open`);
@@ -71,7 +76,8 @@ export class JointControls {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn', onclick: () => sim.zeroPose(), title: 'Set all joint angles to 0' }, 'Reset to zero'),
         h('button', { class: 'btn', onclick: () => sim.homePose(), title: 'Move to the ready pose' }, 'Home pose'),
-        h('button', { class: 'btn', onclick: () => sim.randomPose(), title: 'Random pose inside the joint limits' }, 'Random')),
+        h('button', { class: 'btn', onclick: () => sim.randomPose(), title: 'Random pose inside the joint limits' }, 'Random'),
+        h('button', { class: 'btn', onclick: () => sim.stopMotion(), title: 'Decelerate and stop all motion' }, 'Stop')),
       list,
       h('div', { class: 'gripper-control' },
         h('div', { class: 'gripper-head' },
@@ -87,6 +93,7 @@ export class JointControls {
 
     const throttled = rafThrottle(() => this.refresh());
     sim.on('joints', throttled);
+    sim.on('motion', () => this.refresh());
     sim.on('config', () => this.refreshLimits());
     this.refreshLimits();
     this.refresh();
@@ -104,11 +111,18 @@ export class JointControls {
 
   private refresh(force = false): void {
     const q = this.sim.q;
+    const commanded = this.sim.commandedJoints;
     const lim = atLimit(q, this.sim.config.limits, 1e-6);
     q.forEach((v, i) => {
       const r = this.rows[i];
-      r.slider.value = String(toDeg(v));
-      if (force || document.activeElement !== r.num) r.num.value = fmt(toDeg(v), 2);
+      if (document.activeElement !== r.slider) r.slider.value = String(toDeg(v));
+      if (force || document.activeElement !== r.num) r.num.value = fmt(toDeg(commanded[i]), 2);
+      r.actual.textContent = `actual ${fmt(toDeg(v), 2)}°`;
+      const range = this.sim.config.limits[i].max - this.sim.config.limits[i].min;
+      const ratio = range > 0 ? (commanded[i] - this.sim.config.limits[i].min) / range : 0;
+      r.commandedTick.style.left = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+      r.commandedTick.classList.toggle('hidden',
+        this.sim.motionMode !== 'realistic' || Math.abs(commanded[i] - v) < 1e-6);
       r.badge.classList.toggle('hidden', !lim.includes(i));
     });
   }

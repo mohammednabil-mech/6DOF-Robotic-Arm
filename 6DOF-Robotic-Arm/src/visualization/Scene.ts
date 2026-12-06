@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { makeAxes, makeLabelSprite } from './CoordinateFrames';
+import { VISUAL_SETTINGS } from './VisualSettings';
 
 export type Theme = 'light' | 'dark';
 export type ViewPreset = 'iso' | 'front' | 'side' | 'top';
@@ -24,6 +25,7 @@ export class SceneView {
   private grid!: THREE.GridHelper;
   private ground: THREE.Mesh;
   private frameCallbacks: Array<(dt: number) => void> = [];
+  private floorHeight = 0;
   private last = performance.now();
   private raf = 0;
   private ro: ResizeObserver;
@@ -60,12 +62,17 @@ export class SceneView {
     sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048);
     const sc = sun.shadow.camera;
-    sc.left = -2.5; sc.right = 2.5; sc.top = 2.5; sc.bottom = -2.5; sc.near = 0.5; sc.far = 12;
+    sc.left = -VISUAL_SETTINGS.shadowBounds; sc.right = VISUAL_SETTINGS.shadowBounds;
+    sc.top = VISUAL_SETTINGS.shadowBounds; sc.bottom = -VISUAL_SETTINGS.shadowBounds;
+    sc.near = VISUAL_SETTINGS.shadowNear; sc.far = VISUAL_SETTINGS.shadowFar;
     sun.shadow.bias = -0.0004;
     this.scene.add(sun);
 
     // ground (shadow catcher) + grid
-    this.ground = new THREE.Mesh(new THREE.PlaneGeometry(14, 14), new THREE.ShadowMaterial({ opacity: 0.22 }));
+    this.ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(VISUAL_SETTINGS.groundSize, VISUAL_SETTINGS.groundSize),
+      new THREE.ShadowMaterial({ opacity: 0.22 }),
+    );
     this.ground.rotation.x = -Math.PI / 2;
     this.ground.position.y = -0.002;
     this.ground.receiveShadow = true;
@@ -90,16 +97,24 @@ export class SceneView {
     const t = THEME[theme];
     this.scene.background = new THREE.Color(t.bg);
     if (this.grid) { this.scene.remove(this.grid); this.grid.geometry.dispose(); (this.grid.material as THREE.Material).dispose(); }
-    this.grid = new THREE.GridHelper(4, 16, t.gridMain, t.grid);
+    this.grid = new THREE.GridHelper(VISUAL_SETTINGS.gridSize, VISUAL_SETTINGS.gridDivisions, t.gridMain, t.grid);
+    this.grid.position.y = -this.floorHeight + VISUAL_SETTINGS.gridFloorOffset;
     this.scene.add(this.grid);
     (this.ground.material as THREE.ShadowMaterial).opacity = t.shadow;
   }
 
+  /** Places the shadow catcher and scene grid on the configured floor in robot coordinates. */
+  setFloorHeight(height: number): void {
+    this.floorHeight = height;
+    this.ground.position.y = -height - VISUAL_SETTINGS.floorShadowOffset;
+    this.grid.position.y = -height + VISUAL_SETTINGS.gridFloorOffset;
+  }
+
   /** Camera presets, expressed in robot (z-up) coordinates. */
   setView(p: ViewPreset): void {
-    const pos = { iso: [1.9, -1.9, 1.5], front: [0.35, -3.0, 0.7], side: [3.0, 0, 0.7], top: [0.35, -0.05, 3.3] }[p];
-    const tgt = [0.3, 0, 0.5];
-    const c = (a: number[]) => new THREE.Vector3(a[0], a[2], -a[1]); // robot -> three
+    const pos = VISUAL_SETTINGS.cameraPresets[p];
+    const tgt = VISUAL_SETTINGS.cameraTarget;
+    const c = (a: readonly number[]) => new THREE.Vector3(a[0], a[2], -a[1]); // robot -> three
     this.camera.position.copy(c(pos));
     this.controls.target.copy(c(tgt));
     this.controls.update();

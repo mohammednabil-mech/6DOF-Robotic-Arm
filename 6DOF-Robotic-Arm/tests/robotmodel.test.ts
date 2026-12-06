@@ -32,4 +32,15 @@ describe('3D model is consistent with DH forward kinematics', () => {
     const e = model.frameMatrix(6).elements;
     for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) expect(Math.abs(e[c * 4 + r] - fk.frames[6][r][c])).toBeLessThan(1e-6);
   });
+  it('gripper opening moves the visual fingers without changing the TCP frame', () => {
+    model.setJointAngles(cfg.homeAngles);
+    model.setGripperOpening(0);
+    const closedY = model.root.getObjectByName('gripper finger')!.position.y;
+    const before = model.frameMatrix(6).elements;
+    model.setGripperOpening(100);
+    const openY = model.root.getObjectByName('gripper finger')!.position.y;
+    const after = model.frameMatrix(6).elements;
+    expect(Math.abs(openY - closedY)).toBeCloseTo(cfg.visual.gripperFingerMaxTravel);
+    expect(after).toEqual(before);
+  });
 });

@@ -39,6 +39,27 @@ describe('Trajectory planner', () => {
     const p = mk(); p.addWaypoint([0, 0, 0, 0, 0, 0]);
     expect(p.play().ok).toBe(false);
   });
+  it('profiled easing honors a longer user duration and stops at each waypoint', () => {
+    const p = new TrajectoryPlanner(
+      () => cfg.limits,
+      () => ({ dynamics: cfg.dynamics, speed: cfg.speedOverride }),
+    );
+    p.easing = 'profiled';
+    p.setSegmentDuration(4);
+    const a = [0, 0, 0, 0, 0, 0];
+    const b = [0.4, -0.3, 0.2, 0.1, 0, 0];
+    p.addWaypoint(a);
+    p.addWaypoint(b);
+    expect(p.totalDuration).toBeGreaterThanOrEqual(4);
+    expect(p.sampleAt(0)).toEqual(a);
+    expect(p.sampleAt(p.totalDuration)).toEqual(b);
+    expect(p.sampleKinematicsAt(p.totalDuration)?.qd).toEqual(b.map(() => 0));
+    for (let t = 0; t <= p.totalDuration; t += 0.01) {
+      const sample = p.sampleKinematicsAt(t)!;
+      sample.qd.forEach((value, i) => expect(Math.abs(value)).toBeLessThanOrEqual(cfg.dynamics.maxVelocity[i] + 1e-9));
+      sample.qdd.forEach((value, i) => expect(Math.abs(value)).toBeLessThanOrEqual(cfg.dynamics.maxAcceleration[i] + 1e-9));
+    }
+  });
 });
 
 describe('Workspace sampling (approximate)', () => {

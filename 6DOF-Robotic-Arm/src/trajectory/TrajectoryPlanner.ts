@@ -1,11 +1,12 @@
 import { JointLimit, clampAngles, violations } from '../kinematics/Limits';
+import { MotionDynamics, MotionPlan, MotionSample, planMove } from './MotionProfile';
 
 export interface Waypoint { id: number; name: string; q: number[] }
-export type Easing = 'linear' | 'smooth';
+export type Easing = 'linear' | 'smooth' | 'profiled';
 export type PlayState = 'idle' | 'playing' | 'paused' | 'finished';
 
 /** Smooth (quintic) easing: zero velocity and acceleration at both ends. */
-export const ease = (u: number, kind: Easing): number => {
+export const ease = (u: number, kind: Exclude<Easing, 'profiled'>): number => {
   const x = Math.min(1, Math.max(0, u));
   return kind === 'linear' ? x : x * x * x * (x * (6 * x - 15) + 10);
 };
@@ -21,9 +22,15 @@ export class TrajectoryPlanner {
   onChange: () => void = () => {};
   private nextId = 1;
 
-  constructor(private limits: () => JointLimit[]) {}
+  constructor(
+    private limits: () => JointLimit[],
+    private motion?: () => { dynamics: MotionDynamics; speed: number },
+  ) {}
 
-  get totalDuration(): number { return Math.max(0, this.waypoints.length - 1) * this.segmentDuration; }
+  get totalDuration(): number {
+    if (this.easing !== 'profiled') return Math.max(0, this.waypoints.length - 1) * this.segmentDuration;
+    return this.waypoints.slice(0, -1).reduce((total, _, index) => total + this.profiledSegmentDuration(index), 0);
+  }
   isFinished(): boolean { return this.state === 'finished'; }
   get progress(): number { return this.totalDuration > 0 ? Math.min(1, this.time / this.totalDuration) : 0; }
 
@@ -57,19 +64,75 @@ export class TrajectoryPlanner {
 
   setSegmentDuration(s: number): void { if (s > 0.05) { this.segmentDuration = s; this.time = Math.min(this.time, this.totalDuration); this.onChange(); } }
 
-  /** Pure sampling of the joint vector at time t (clamped to limits). */
-  sampleAt(t: number): number[] | null {
+  private profiledSegment(index: number): MotionPlan {
+    if (!this.motion) throw new Error('Profiled easing requires motion dynamics.');
+    const settings = this.motion();
+    return planMove(
+      this.waypoints[index].q,
+      this.waypoints[index + 1].q,
+      settings.dynamics,
+      settings.speed,
+    );
+  }
+
+  private profiledSegmentDuration(index: number): number {
+    return Math.max(this.segmentDuration, this.profiledSegment(index).duration);
+  }
+
+  getSegmentDuration(index: number): number {
+    if (index < 0 || index >= this.waypoints.length - 1) throw new RangeError('Segment index is out of range.');
+    return this.easing === 'profiled' ? this.profiledSegmentDuration(index) : this.segmentDuration;
+  }
+
+  /** Joint position, velocity and acceleration at time t, with endpoints clamped. */
+  sampleKinematicsAt(t: number): MotionSample | null {
     const n = this.waypoints.length;
     if (n === 0) return null;
-    if (n === 1) return this.waypoints[0].q.slice();
+    if (n === 1) return {
+      q: this.waypoints[0].q.slice(),
+      qd: this.waypoints[0].q.map(() => 0),
+      qdd: this.waypoints[0].q.map(() => 0),
+    };
     const T = this.totalDuration;
     const tt = Math.min(T, Math.max(0, t));
-    let seg = Math.floor(tt / this.segmentDuration);
-    if (seg >= n - 1) seg = n - 2;
-    const u = (tt - seg * this.segmentDuration) / this.segmentDuration;
+    let seg = 0, segmentStart = 0, segmentDuration = this.segmentDuration;
+    if (this.easing === 'profiled') {
+      while (seg < n - 2) {
+        segmentDuration = this.profiledSegmentDuration(seg);
+        if (tt <= segmentStart + segmentDuration) break;
+        segmentStart += segmentDuration;
+        seg++;
+      }
+      segmentDuration = this.profiledSegmentDuration(seg);
+      const profile = this.profiledSegment(seg);
+      const localTime = Math.min(segmentDuration, Math.max(0, tt - segmentStart));
+      const timeScale = profile.duration > 0 ? profile.duration / segmentDuration : 0;
+      const sample = profile.sample(localTime * timeScale);
+      return {
+        q: clampAngles(sample.q, this.limits()),
+        qd: sample.qd.map((value) => value * timeScale),
+        qdd: sample.qdd.map((value) => value * timeScale * timeScale),
+      };
+    }
+
+    seg = Math.min(n - 2, Math.floor(tt / this.segmentDuration));
+    segmentStart = seg * this.segmentDuration;
+    const u = (tt - segmentStart) / this.segmentDuration;
     const s = ease(u, this.easing);
+    const sd = this.easing === 'linear' ? 1 : 30 * u * u * (1 - u) * (1 - u);
+    const sdd = this.easing === 'linear' ? 0 : 60 * u * (1 - u) * (1 - 2 * u);
     const a = this.waypoints[seg].q, b = this.waypoints[seg + 1].q;
-    return clampAngles(a.map((v, i) => v + (b[i] - v) * s), this.limits());
+    const delta = a.map((value, i) => b[i] - value);
+    return {
+      q: clampAngles(a.map((value, i) => value + delta[i] * s), this.limits()),
+      qd: delta.map((value) => value * sd / this.segmentDuration),
+      qdd: delta.map((value) => value * sdd / (this.segmentDuration * this.segmentDuration)),
+    };
+  }
+
+  /** Pure sampling of the joint vector at time t (clamped to limits). */
+  sampleAt(t: number): number[] | null {
+    return this.sampleKinematicsAt(t)?.q ?? null;
   }
 
   /** Waypoints that violate the *current* limits (e.g. after the limits were edited). */

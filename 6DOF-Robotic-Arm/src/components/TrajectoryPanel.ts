@@ -16,7 +16,10 @@ export class TrajectoryPanel {
     const p = sim.planner;
     const dur = numberField({ value: p.segmentDuration, min: 0.1, step: 0.1 });
     dur.addEventListener('change', () => { const v = parseFloat(dur.value); if (v > 0.05) p.setSegmentDuration(v); else dur.value = String(p.segmentDuration); });
-    const easing = h('select', { class: 'sel' }, h('option', { value: 'smooth' }, 'Smooth (quintic)'), h('option', { value: 'linear' }, 'Linear'));
+    const easing = h('select', { class: 'sel', value: p.easing },
+      h('option', { value: 'smooth' }, 'Smooth (quintic)'),
+      h('option', { value: 'linear' }, 'Linear'),
+      h('option', { value: 'profiled' }, 'Profiled (velocity/acceleration limits)'));
     easing.addEventListener('change', () => { p.easing = easing.value as Easing; sim.emit('trajectory', null); });
     const loop = h('input', { type: 'checkbox' });
     loop.addEventListener('change', () => (p.loop = loop.checked));

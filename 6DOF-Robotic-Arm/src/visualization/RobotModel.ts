@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RobotConfig } from '../core/RobotConfig';
 import { CoordinateFrames } from './CoordinateFrames';
+import { VISUAL_SETTINGS } from './VisualSettings';
 
 /**
  * Procedural 3D robot built DIRECTLY from the DH table, so the visual geometry can never disagree
@@ -18,6 +19,11 @@ export class RobotModel {
   readonly frames: THREE.Object3D[] = [];
   private rotNodes: THREE.Object3D[] = [];
   private gripperFingers: THREE.Mesh[] = [];
+  private jointMeshes: THREE.Mesh[][] = [];
+  private jointLimitGroups: THREE.Object3D[] = [];
+  private collisionOriginalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+  private proceduralTextures: THREE.Texture[] = [];
+  private jointLimitsVisible = false;
   private config: RobotConfig;
   private frameViz: CoordinateFrames;
 
@@ -40,11 +46,32 @@ export class RobotModel {
   }
 
   setFramesVisible(v: boolean): void { this.frameViz.setVisible(v); }
+  setJointLimitsVisible(visible: boolean): void {
+    this.jointLimitsVisible = visible;
+    this.jointLimitGroups.forEach((group) => { group.visible = visible; });
+  }
+
+  setCollisionHighlight(jointIndices: readonly number[]): void {
+    this.clearCollisionHighlight();
+    for (const index of new Set(jointIndices)) {
+      const meshes = this.jointMeshes[index - 1] ?? [];
+      for (const mesh of meshes) {
+        const original = mesh.material;
+        const tint = (material: THREE.Material): THREE.Material => {
+          const clone = material.clone();
+          (clone as THREE.Material & { color?: THREE.Color }).color?.set(VISUAL_SETTINGS.collisionHighlightColor);
+          return clone;
+        };
+        mesh.material = Array.isArray(original) ? original.map(tint) : tint(original);
+        this.collisionOriginalMaterials.set(mesh, original);
+      }
+    }
+  }
 
   /** Sets the two-finger gripper opening; 0 is closed and 100 is fully open. */
   setGripperOpening(openPercent: number): void {
     const opening = Math.max(0, Math.min(100, openPercent)) / 100;
-    const fingerOffset = 0.012 + opening * 0.043;
+    const fingerOffset = this.config.visual.gripperFingerWidth / 4 + opening * this.config.visual.gripperFingerMaxTravel;
     this.gripperFingers.forEach((finger, i) => {
       finger.position.y = (i === 0 ? -1 : 1) * fingerOffset;
     });
@@ -60,6 +87,7 @@ export class RobotModel {
 
   // ------------------------------------------------------------------------
   private clear(): void {
+    this.clearCollisionHighlight();
     this.frameViz.clear();
     this.root.traverse((o) => {
       const m = o as THREE.Mesh;
@@ -68,79 +96,434 @@ export class RobotModel {
       if (mat) (Array.isArray(mat) ? mat : [mat]).forEach((x) => x.dispose());
     });
     this.root.clear();
+    this.proceduralTextures.forEach((texture) => texture.dispose());
+    this.proceduralTextures = [];
     this.frames.length = 0;
     this.rotNodes = [];
     this.gripperFingers = [];
+    this.jointMeshes = [];
+    this.jointLimitGroups = [];
   }
 
-  private std(color: string, metalness = 0.35, roughness = 0.45): THREE.MeshStandardMaterial {
-    return new THREE.MeshStandardMaterial({ color, metalness, roughness });
+  private paint(color: string): THREE.MeshPhysicalMaterial {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      metalness: VISUAL_SETTINGS.paintMetalness,
+      roughness: VISUAL_SETTINGS.paintRoughness,
+      clearcoat: VISUAL_SETTINGS.paintClearcoat,
+      clearcoatRoughness: VISUAL_SETTINGS.paintClearcoatRoughness,
+    });
   }
 
-  private cylZ(r: number, z0: number, z1: number, mat: THREE.Material): THREE.Mesh {
-    const lo = Math.min(z0, z1), hi = Math.max(z0, z1);
-    const g = new THREE.CylinderGeometry(r, r, hi - lo, 32);
-    g.rotateX(Math.PI / 2);
-    const m = new THREE.Mesh(g, mat);
-    m.position.z = (lo + hi) / 2;
-    m.castShadow = m.receiveShadow = true;
-    return m;
+  private brushedTexture(): THREE.Texture {
+    const size = VISUAL_SETTINGS.proceduralTextureSize;
+    let texture: THREE.Texture;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = size;
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.fillStyle = VISUAL_SETTINGS.brushedTextureColor;
+        context.fillRect(0, 0, size, size);
+        for (let y = 0; y < size; y += 1) {
+          const wave = 0.5 + 0.5 * Math.sin(y * VISUAL_SETTINGS.brushedStripePeriod);
+          context.strokeStyle = `rgba(0,0,0,${wave * VISUAL_SETTINGS.brushedStripeAmplitude})`;
+          context.beginPath();
+          context.moveTo(0, y + 0.5);
+          context.lineTo(size, y + 0.5);
+          context.stroke();
+        }
+        texture = new THREE.CanvasTexture(canvas);
+      } else {
+        texture = this.brushedDataTexture(size);
+      }
+    } else {
+      texture = this.brushedDataTexture(size);
+    }
+    texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+    texture.repeat.set(VISUAL_SETTINGS.brushedTextureRepeatX, VISUAL_SETTINGS.brushedTextureRepeatY);
+    texture.needsUpdate = true;
+    this.proceduralTextures.push(texture);
+    return texture;
   }
 
-  private cylX(r: number, x0: number, x1: number, mat: THREE.Material): THREE.Mesh {
-    const lo = Math.min(x0, x1), hi = Math.max(x0, x1);
-    const g = new THREE.CylinderGeometry(r, r, hi - lo, 32);
-    g.rotateZ(-Math.PI / 2);
-    const m = new THREE.Mesh(g, mat);
-    m.position.x = (lo + hi) / 2;
-    m.castShadow = m.receiveShadow = true;
-    return m;
+  private brushedDataTexture(size: number): THREE.DataTexture {
+    const data = new Uint8Array(size * size * 4);
+    for (let y = 0; y < size; y += 1) for (let x = 0; x < size; x += 1) {
+      const wave = 0.5 + 0.5 * Math.sin(y * VISUAL_SETTINGS.brushedStripePeriod);
+      const value = Math.max(0, Math.min(255, Math.round(
+        255 * (VISUAL_SETTINGS.brushedTextureBaseValue -
+          wave * VISUAL_SETTINGS.brushedStripeAmplitude * VISUAL_SETTINGS.brushedDataTextureAmplitudeRatio),
+      )));
+      const index = (y * size + x) * 4;
+      data[index] = data[index + 1] = data[index + 2] = value;
+      data[index + 3] = 255;
+    }
+    return new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
   }
 
-  private box(x: number, y: number, z: number, mat: THREE.Material): THREE.Mesh {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(x, y, z), mat);
-    m.castShadow = m.receiveShadow = true;
-    return m;
+  private housingMaterial(color: string, roughnessMap: THREE.Texture): THREE.MeshPhysicalMaterial {
+    return new THREE.MeshPhysicalMaterial({
+      color,
+      metalness: VISUAL_SETTINGS.housingMetalness,
+      roughness: VISUAL_SETTINGS.housingRoughness,
+      roughnessMap,
+    });
+  }
+
+  private latheZ(radius: number, length: number, material: THREE.Material): THREE.Mesh {
+    const half = length / 2;
+    const chamfer = Math.min(
+      length * VISUAL_SETTINGS.jointHousingChamferLengthRatio,
+      radius * VISUAL_SETTINGS.jointHousingMaxChamferRadiusRatio,
+    );
+    const points = [
+      new THREE.Vector2(0, -half),
+      new THREE.Vector2(radius * VISUAL_SETTINGS.jointHousingEndRadiusRatio, -half),
+      new THREE.Vector2(radius * VISUAL_SETTINGS.jointHousingChamferRadiusRatio, -half + chamfer),
+      new THREE.Vector2(radius, -half + chamfer * 2),
+      new THREE.Vector2(radius, half - chamfer * 2),
+      new THREE.Vector2(radius * VISUAL_SETTINGS.jointHousingChamferRadiusRatio, half - chamfer),
+      new THREE.Vector2(radius * VISUAL_SETTINGS.jointHousingEndRadiusRatio, half),
+      new THREE.Vector2(0, half),
+    ];
+    const geometry = new THREE.LatheGeometry(points, VISUAL_SETTINGS.robotRadialSegments);
+    geometry.rotateX(Math.PI / 2);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private taperedZ(radius: number, z0: number, z1: number, material: THREE.Material): THREE.Mesh {
+    const low = Math.min(z0, z1), high = Math.max(z0, z1);
+    const geometry = new THREE.CylinderGeometry(
+      radius * VISUAL_SETTINGS.linkTaperEndRatio,
+      radius,
+      high - low,
+      VISUAL_SETTINGS.robotRadialSegments,
+    );
+    geometry.rotateX(Math.PI / 2);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.z = (low + high) / 2;
+    mesh.castShadow = mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private taperedX(radius: number, x0: number, x1: number, material: THREE.Material): THREE.Mesh {
+    const low = Math.min(x0, x1), high = Math.max(x0, x1);
+    const positive = x1 >= x0;
+    const geometry = new THREE.CylinderGeometry(
+      radius * (positive ? VISUAL_SETTINGS.linkTaperEndRatio : 1),
+      radius * (positive ? 1 : VISUAL_SETTINGS.linkTaperEndRatio),
+      high - low,
+      VISUAL_SETTINGS.robotRadialSegments,
+    );
+    geometry.rotateZ(-Math.PI / 2);
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.position.x = (low + high) / 2;
+    mesh.castShadow = mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private box(x: number, y: number, z: number, material: THREE.Material): THREE.Mesh {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(x, y, z), material);
+    mesh.castShadow = mesh.receiveShadow = true;
+    return mesh;
+  }
+
+  private registerMesh(mesh: THREE.Mesh, jointIndex: number): void {
+    this.jointMeshes[jointIndex]?.push(mesh);
+  }
+
+  private addBoltCircle(
+    parent: THREE.Object3D,
+    geometry: THREE.BufferGeometry,
+    material: THREE.Material,
+    count: number,
+    radius: number,
+    boltRadius: number,
+    height: number,
+    z: number,
+    jointIndex: number,
+  ): void {
+    const bolts = new THREE.InstancedMesh(geometry, material, count);
+    const matrix = new THREE.Matrix4();
+    const position = new THREE.Vector3();
+    const scale = new THREE.Vector3(boltRadius, boltRadius, height);
+    for (let i = 0; i < count; i += 1) {
+      const angle = (2 * Math.PI * i) / count;
+      position.set(radius * Math.cos(angle), radius * Math.sin(angle), z);
+      matrix.compose(position, new THREE.Quaternion(), scale);
+      bolts.setMatrixAt(i, matrix);
+    }
+    bolts.instanceMatrix.needsUpdate = true;
+    bolts.castShadow = bolts.receiveShadow = true;
+    parent.add(bolts);
+    if (jointIndex >= 0) this.registerMesh(bolts, jointIndex);
+  }
+
+  private addJointLimitArc(parent: THREE.Object3D, jointIndex: number, radius: number): void {
+    const limit = this.config.limits[jointIndex];
+    const offset = this.config.dh[jointIndex].thetaOffset;
+    const span = limit.max - limit.min;
+    const segments = Math.max(2, Math.ceil(
+      (span / (2 * Math.PI)) * VISUAL_SETTINGS.jointLimitLineSegmentsPerRevolution,
+    ));
+    const points: THREE.Vector3[] = [];
+    for (let step = 0; step <= segments; step += 1) {
+      const angle = offset + limit.min + span * step / segments;
+      points.push(new THREE.Vector3(
+        radius * Math.cos(angle),
+        radius * Math.sin(angle),
+        this.config.visual.jointLength[jointIndex] * VISUAL_SETTINGS.jointLimitArcAxialRatio,
+      ));
+    }
+    const geometry = new THREE.BufferGeometry().setFromPoints(points);
+    const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({
+      color: VISUAL_SETTINGS.jointLimitColor,
+      transparent: true,
+      opacity: VISUAL_SETTINGS.jointLimitArcOpacity,
+      depthWrite: false,
+      linewidth: VISUAL_SETTINGS.jointLimitLineWidth,
+    }));
+    line.name = `joint limit arc ${jointIndex + 1}`;
+    line.visible = this.jointLimitsVisible;
+    parent.add(line);
+    this.jointLimitGroups.push(line);
+  }
+
+  private clearCollisionHighlight(): void {
+    for (const [mesh, original] of this.collisionOriginalMaterials) {
+      const current = mesh.material;
+      (Array.isArray(current) ? current : [current]).forEach((material) => material.dispose());
+      mesh.material = original;
+    }
+    this.collisionOriginalMaterials.clear();
   }
 
   private build(): void {
-    const v = this.config.visual;
-    const n = this.config.dh.length;
-    const linkMat = this.std(v.linkColor, 0.25, 0.45);
-    const bodyMat = this.std(v.jointBodyColor, 0.5, 0.4);
-    const baseMat = this.std(v.baseColor, 0.4, 0.55);
+    const visual = this.config.visual;
+    const count = this.config.dh.length;
+    this.jointMeshes = Array.from({ length: count }, () => []);
+    const roughnessMap = this.brushedTexture();
+    const linkMaterial = new THREE.MeshPhysicalMaterial({
+      color: visual.linkColor,
+      metalness: VISUAL_SETTINGS.paintMetalness,
+      roughness: VISUAL_SETTINGS.paintRoughness,
+      clearcoat: VISUAL_SETTINGS.paintClearcoat,
+      clearcoatRoughness: VISUAL_SETTINGS.paintClearcoatRoughness,
+    });
+    const housing = this.housingMaterial(visual.jointBodyColor, roughnessMap);
+    const metal = this.housingMaterial(visual.metalColor, roughnessMap);
+    const baseMaterial = this.housingMaterial(visual.baseColor, roughnessMap);
+    const rubber = new THREE.MeshPhysicalMaterial({
+      color: visual.rubberColor,
+      metalness: 0,
+      roughness: VISUAL_SETTINGS.rubberRoughness,
+    });
+    const accentMaterials = visual.jointColors.map((color) => this.paint(color));
+    const boltGeometry = new THREE.CylinderGeometry(1, 1, 1, VISUAL_SETTINGS.jointFlangeSegments);
+    boltGeometry.rotateX(Math.PI / 2);
+    const boltMaterial = this.housingMaterial(visual.metalColor, roughnessMap);
 
-    // static base plate (ground at z = 0)
-    this.root.add(this.cylZ(v.baseRadius, 0, v.baseHeight, baseMat));
+    const pedestal = this.latheZ(visual.baseRadius, visual.baseHeight, baseMaterial);
+    pedestal.position.z = visual.baseHeight / 2;
+    pedestal.name = 'filleted base pedestal';
+    this.root.add(pedestal);
+    const baseFlange = new THREE.Mesh(
+      new THREE.TorusGeometry(
+        visual.baseRadius * VISUAL_SETTINGS.basePedestalTopRadiusRatio,
+        visual.baseRadius * VISUAL_SETTINGS.jointFlangeTubeRatio,
+        VISUAL_SETTINGS.jointFlangeSegments,
+        VISUAL_SETTINGS.robotRadialSegments,
+      ),
+      metal,
+    );
+    baseFlange.position.z = visual.baseHeight * VISUAL_SETTINGS.baseFlangeAxialRatio;
+    baseFlange.castShadow = baseFlange.receiveShadow = true;
+    this.root.add(baseFlange);
+    this.addBoltCircle(
+      this.root, boltGeometry, boltMaterial, VISUAL_SETTINGS.baseBoltCount,
+      visual.baseRadius * VISUAL_SETTINGS.baseBoltCircleRatio,
+      visual.baseRadius * VISUAL_SETTINGS.baseBoltRadiusRatio,
+      VISUAL_SETTINGS.baseBoltHeight,
+      visual.baseHeight * VISUAL_SETTINGS.baseBoltAxialRatio,
+      -1,
+    );
     this.frames.push(this.root);
 
     let parent: THREE.Object3D = this.root;
     this.config.dh.forEach((row, i) => {
+      const jointRadius = visual.jointRadius[i];
+      const jointLength = visual.jointLength[i];
+      this.addJointLimitArc(parent, i, jointRadius * VISUAL_SETTINGS.jointLimitArcRadiusRatio);
+
       const rot = new THREE.Group();
       rot.name = `rot${i + 1}`;
       parent.add(rot);
       this.rotNodes.push(rot);
 
-      // joint body (axis = local z = z_{i-1}) with coloured end caps
-      const jr = v.jointRadius[i], jl = v.jointLength[i];
-      const z0 = i === 0 ? 0 : -jl / 2, z1 = i === 0 ? jl : jl / 2;
-      rot.add(this.cylZ(jr, z0, z1, bodyMat));
-      const cap = this.std(v.jointColors[i], 0.2, 0.35);
-      rot.add(this.cylZ(jr * 1.04, z1 - 0.012, z1, cap));
-      if (i !== 0) rot.add(this.cylZ(jr * 1.04, z0, z0 + 0.012, cap));
+      const centerZ = i === 0 ? jointLength / 2 : 0;
+      const body = this.latheZ(jointRadius, jointLength, housing);
+      body.position.z = centerZ;
+      body.name = `joint housing ${i + 1}`;
+      rot.add(body);
+      this.registerMesh(body, i);
+
+      const accent = accentMaterials[i];
+      const capDepth = jointLength * VISUAL_SETTINGS.jointCapDepthRatio;
+      const capRadius = jointRadius * VISUAL_SETTINGS.jointCapRadiusRatio;
+      const capPositions = i === 0
+        ? [capDepth / 2, jointLength - capDepth / 2]
+        : [-jointLength / 2 + capDepth / 2, jointLength / 2 - capDepth / 2];
+      capPositions.forEach((z, capIndex) => {
+        const cap = this.latheZ(capRadius, capDepth, accent);
+        cap.position.z = z;
+        cap.name = `joint accent cap ${i + 1}.${capIndex + 1}`;
+        rot.add(cap);
+        this.registerMesh(cap, i);
+      });
+
+      const flangeRadius = jointRadius * VISUAL_SETTINGS.jointFlangeRadiusRatio;
+      const flangeTube = jointRadius * VISUAL_SETTINGS.jointFlangeTubeRatio;
+      const flangeOffset = Math.max(0, jointLength / 2 - flangeTube);
+      for (const side of i === 0 ? [0, 1] : [-1, 1]) {
+        const z = i === 0 ? (side === 0 ? 0 : jointLength) : side * flangeOffset;
+        const flange = new THREE.Mesh(
+          new THREE.TorusGeometry(flangeRadius - flangeTube, flangeTube, VISUAL_SETTINGS.jointFlangeSegments, VISUAL_SETTINGS.robotRadialSegments),
+          metal,
+        );
+        flange.position.z = z;
+        flange.castShadow = flange.receiveShadow = true;
+        rot.add(flange);
+        this.registerMesh(flange, i);
+        this.addBoltCircle(
+          rot, boltGeometry, boltMaterial, VISUAL_SETTINGS.jointBoltCount,
+          jointRadius * VISUAL_SETTINGS.jointBoltCircleRatio,
+          jointRadius * VISUAL_SETTINGS.jointBoltRadiusRatio,
+          jointLength * VISUAL_SETTINGS.jointBoltHeightRatio,
+          z,
+          i,
+        );
+      }
+
+      const motor = new THREE.Mesh(
+        new THREE.SphereGeometry(
+          jointRadius * VISUAL_SETTINGS.jointMotorRadiusRatio,
+          VISUAL_SETTINGS.motorSphereWidthSegments,
+          VISUAL_SETTINGS.motorSphereHeightSegments,
+        ),
+        housing,
+      );
+      motor.position.set(
+        jointRadius * VISUAL_SETTINGS.jointMotorCenterRatio,
+        0,
+        centerZ + jointLength * VISUAL_SETTINGS.jointMotorAxialRatio,
+      );
+      motor.name = `motor cap ${i + 1}`;
+      motor.castShadow = motor.receiveShadow = true;
+      rot.add(motor);
+      this.registerMesh(motor, i);
+
+      const seam = new THREE.Mesh(
+        new THREE.TorusGeometry(
+          jointRadius * VISUAL_SETTINGS.jointSeamRadiusRatio,
+          jointRadius * VISUAL_SETTINGS.jointSeamTubeRatio,
+          VISUAL_SETTINGS.jointFlangeSegments,
+          VISUAL_SETTINGS.robotRadialSegments,
+        ),
+        rubber,
+      );
+      seam.position.z = centerZ + jointLength * VISUAL_SETTINGS.jointSeamAxialRatio;
+      rot.add(seam);
+      this.registerMesh(seam, i);
+
+      const gland = new THREE.Mesh(
+        new THREE.CylinderGeometry(
+          jointRadius * VISUAL_SETTINGS.jointConnectorRadiusRatio,
+          jointRadius * VISUAL_SETTINGS.jointConnectorRadiusRatio,
+          jointRadius * VISUAL_SETTINGS.jointConnectorLengthRatio,
+          VISUAL_SETTINGS.jointFlangeSegments,
+        ),
+        metal,
+      );
+      gland.rotation.z = -Math.PI / 2;
+      gland.position.set(
+        jointRadius * VISUAL_SETTINGS.jointConnectorCenterRatio,
+        0,
+        centerZ - jointLength * VISUAL_SETTINGS.jointConnectorAxialRatio,
+      );
+      gland.castShadow = gland.receiveShadow = true;
+      rot.add(gland);
+      this.registerMesh(gland, i);
+
+      if (i === 1 || i === 2) {
+        const roundedHousing = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            jointRadius * VISUAL_SETTINGS.shoulderBulgeRadiusRatio,
+            VISUAL_SETTINGS.roundedHousingWidthSegments,
+            VISUAL_SETTINGS.roundedHousingHeightSegments,
+          ),
+          housing,
+        );
+        roundedHousing.name = i === 1 ? 'rounded shoulder housing' : 'rounded elbow housing';
+        roundedHousing.castShadow = roundedHousing.receiveShadow = true;
+        rot.add(roundedHousing);
+        this.registerMesh(roundedHousing, i);
+      } else if (i >= 3) {
+        const wrist = new THREE.Mesh(
+          new THREE.SphereGeometry(
+            jointRadius * VISUAL_SETTINGS.wristHousingRadiusRatio,
+            VISUAL_SETTINGS.wristSphereWidthSegments,
+            VISUAL_SETTINGS.wristSphereHeightSegments,
+          ),
+          housing,
+        );
+        wrist.name = `compact spherical wrist ${i + 1}`;
+        wrist.castShadow = wrist.receiveShadow = true;
+        rot.add(wrist);
+        this.registerMesh(wrist, i);
+      }
 
       const dNode = new THREE.Group();
       dNode.position.z = row.d;
       rot.add(dNode);
-      const lr = v.linkRadius[i];
-      const isLast = i === n - 1;
-      const dEnd = isLast ? Math.max(0, row.d - 0.07) : row.d;
-      if (Math.abs(dEnd) > 1e-6) rot.add(this.cylZ(lr, 0, dEnd, linkMat));
+      const linkRadius = visual.linkRadius[i];
+      const isLast = i === count - 1;
+      const dEnd = isLast ? Math.max(0, row.d - visual.gripperCollisionLength) : row.d;
+      const dStart = i === 0 ? visual.baseHeight + linkRadius : 0;
+      if (Math.abs(dEnd - dStart) > 1e-6) {
+        const dLink = this.taperedZ(linkRadius, dStart, dEnd, linkMaterial);
+        dLink.name = `d link ${i + 1}`;
+        rot.add(dLink);
+        this.registerMesh(dLink, i);
+        const endCap = new THREE.Mesh(
+          new THREE.SphereGeometry(linkRadius * VISUAL_SETTINGS.linkTaperEndRatio, 16, 12),
+          linkMaterial,
+        );
+        endCap.position.z = dEnd;
+        endCap.castShadow = endCap.receiveShadow = true;
+        rot.add(endCap);
+        this.registerMesh(endCap, i);
+      }
 
       const aNode = new THREE.Group();
       aNode.position.x = row.a;
       dNode.add(aNode);
-      if (Math.abs(row.a) > 1e-6) dNode.add(this.cylX(lr, 0, row.a, linkMat));
+      if (Math.abs(row.a) > 1e-6) {
+        const aLink = this.taperedX(linkRadius, 0, row.a, linkMaterial);
+        aLink.name = `a link ${i + 1}`;
+        dNode.add(aLink);
+        this.registerMesh(aLink, i);
+        const endCap = new THREE.Mesh(
+          new THREE.SphereGeometry(linkRadius * VISUAL_SETTINGS.linkTaperEndRatio, 16, 12),
+          linkMaterial,
+        );
+        endCap.position.x = row.a;
+        endCap.castShadow = endCap.receiveShadow = true;
+        dNode.add(endCap);
+        this.registerMesh(endCap, i);
+      }
 
       const frame = new THREE.Group();
       frame.name = `frame${i + 1}`;
@@ -149,25 +532,74 @@ export class RobotModel {
       this.frames.push(frame);
       parent = frame;
 
-      if (isLast) this.addGripper(dNode, bodyMat, cap);
+      if (isLast) this.addGripper(dNode, housing, accent, rubber, i);
     });
 
     this.frameViz.attach(this.frames);
-    this.setJointAngles(new Array(n).fill(0));
+    this.setJointAngles(new Array(count).fill(0));
+    this.setJointLimitsVisible(this.jointLimitsVisible);
   }
 
-  /** Simple two-finger gripper; its fingertip plane is the TCP (origin of the tool frame). */
-  private addGripper(dNode: THREE.Object3D, mat: THREE.Material, accent: THREE.Material): void {
-    const palm = this.box(0.03, 0.1, 0.02, mat);
-    palm.position.z = -0.06;
+  /** The finger pad faces meet at the TCP plane; opening is visual-only and never changes FK. */
+  private addGripper(
+    dNode: THREE.Object3D,
+    palmMaterial: THREE.Material,
+    fingerMaterial: THREE.Material,
+    rubberMaterial: THREE.Material,
+    jointIndex: number,
+  ): void {
+    const visual = this.config.visual;
+    const radius = visual.gripperCollisionRadius;
+    const palmWidth = 2 * radius * VISUAL_SETTINGS.gripperPalmWidthRatio;
+    const palmDepth = visual.gripperCollisionLength * VISUAL_SETTINGS.gripperPalmDepthRatio;
+    const palm = this.box(palmDepth, palmWidth, palmDepth * VISUAL_SETTINGS.gripperPalmHeightRatio, palmMaterial);
+    palm.position.set(0, 0, -visual.gripperCollisionLength * VISUAL_SETTINGS.gripperPalmAxialRatio);
+    palm.name = 'gripper palm';
     dNode.add(palm);
-    for (const s of [-1, 1]) {
-      const f = this.box(0.02, 0.012, 0.05, accent);
-      f.position.set(0, s * 0.04, -0.025);
-      dNode.add(f);
-      this.gripperFingers.push(f);
+    this.registerMesh(palm, jointIndex);
+
+    const fingerLength = Math.min(visual.gripperFingerLength, visual.gripperCollisionLength);
+    const fingerThickness = visual.gripperFingerWidth / 2;
+    for (const side of [-1, 1]) {
+      const finger = this.box(
+        visual.gripperFingerWidth,
+        fingerThickness,
+        fingerLength,
+        fingerMaterial,
+      );
+      finger.position.set(0, side * fingerThickness / 2, -fingerLength / 2);
+      finger.name = 'gripper finger';
+      dNode.add(finger);
+      this.gripperFingers.push(finger);
+      this.registerMesh(finger, jointIndex);
+
+      const padThickness = Math.min(visual.gripperPadThickness, fingerThickness);
+      const pad = this.box(
+        visual.gripperFingerWidth * VISUAL_SETTINGS.gripperPadWidthRatio,
+        padThickness,
+        fingerLength * VISUAL_SETTINGS.gripperFingerPadInsetRatio,
+        rubberMaterial,
+      );
+      pad.position.set(
+        0,
+        side * (fingerThickness / 2 - padThickness / 2),
+        -fingerLength * VISUAL_SETTINGS.gripperPadAxialOffsetRatio,
+      );
+      pad.name = 'rubber finger pad';
+      finger.add(pad);
+      this.registerMesh(pad, jointIndex);
     }
-    const tcp = new THREE.Mesh(new THREE.SphereGeometry(0.01, 16, 12), new THREE.MeshBasicMaterial({ color: '#22d3ee' }));
+
+    const tcp = new THREE.Mesh(
+      new THREE.SphereGeometry(
+        radius * VISUAL_SETTINGS.visualTcpMarkerRadiusRatio,
+        VISUAL_SETTINGS.tcpMarkerWidthSegments,
+        VISUAL_SETTINGS.tcpMarkerHeightSegments,
+      ),
+      new THREE.MeshBasicMaterial({ color: visual.metalColor }),
+    );
+    tcp.name = 'visual TCP marker';
     dNode.add(tcp);
+    this.registerMesh(tcp, jointIndex);
   }
 }

@@ -1,4 +1,5 @@
 import { Simulation } from '../core/Simulation';
+import { Units } from '../core/Units';
 import { toDeg } from '../kinematics/Transformation';
 import { fmt, h, rafThrottle } from './dom';
 
@@ -9,13 +10,14 @@ export class StatusPanel {
   private ik = h('div', { class: 'kv' });
   private log = h('div', { class: 'log' });
 
-  constructor(private sim: Simulation, private pill: HTMLElement) {
+  constructor(private sim: Simulation, private pill: HTMLElement, private units: Units = new Units()) {
     this.element = h('div', { class: 'calc' },
       h('div', { class: 'calc-col' }, h('h4', {}, 'End-effector pose (forward kinematics)'), this.pose),
       h('div', { class: 'calc-col' }, h('h4', {}, 'Last IK run'), this.ik),
       h('div', { class: 'calc-col grow' }, h('h4', {}, 'Event log'), this.log));
     const t = rafThrottle(() => this.refresh());
     sim.on('joints', t);
+    units.on('change', t);
     sim.on('ik', () => this.refreshIK());
     sim.on('status', () => this.refreshPill());
     sim.on('log', () => this.refreshLog());
@@ -28,8 +30,9 @@ export class StatusPanel {
 
   private refresh(): void {
     const fk = this.sim.fk, q = this.sim.q;
+    const length = (metres: number) => `${fmt(this.units.toDisplay(metres), this.units.decimals)} ${this.units.label}`;
     this.pose.replaceChildren(...this.kv([
-      ['X', `${fmt(fk.position[0], 4)} m`], ['Y', `${fmt(fk.position[1], 4)} m`], ['Z', `${fmt(fk.position[2], 4)} m`],
+      ['X', length(fk.position[0])], ['Y', length(fk.position[1])], ['Z', length(fk.position[2])],
       ['Roll', `${fmt(toDeg(fk.rpy.roll), 3)}°`], ['Pitch', `${fmt(toDeg(fk.rpy.pitch), 3)}°`], ['Yaw', `${fmt(toDeg(fk.rpy.yaw), 3)}°`],
       ['q (deg)', q.map((v) => fmt(toDeg(v), 1)).join(', ')],
     ]));

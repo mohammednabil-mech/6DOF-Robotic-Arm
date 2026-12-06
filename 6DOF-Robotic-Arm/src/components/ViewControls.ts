@@ -18,7 +18,14 @@ export class ViewControls {
       h('div', { class: 'chip-group' }, view('iso', 'Iso'), view('front', 'Front'), view('side', 'Side'), view('top', 'Top')),
       h('div', { class: 'chip-group' },
         flag('frames', 'Frames', 'Show DH coordinate frames 0–6'), flag('path', 'Path', 'Show planned trajectory path'),
-        flag('target', 'Target', 'Show IK target marker'), flag('workspace', 'Workspace', 'Show sampled workspace')));
+        flag('target', 'Target', 'Show IK target marker'), flag('workspace', 'Workspace', 'Show sampled workspace'),
+        flag('table', 'Table', 'Show workbench'), flag('tableDims', 'Table dims', 'Show workbench dimensions'),
+        flag('robotDims', 'Robot dims', 'Show robot dimensions'),
+        flag('workspaceBox', 'Workspace box', 'Show sampled workspace bounds'),
+        flag('workspaceDims', 'Workspace dims', 'Show sampled axis extents'),
+        flag('workspaceSlice', 'Workspace slice', 'Show the selected sampled cross-section'),
+        flag('reachMap', 'Reach map', 'Show solved and unsolved tabletop cells'),
+        flag('jointLimits', 'Joint limits', "Show each joint's configured travel arc")));
     state.onChange((f, v) => chips[f].classList.toggle('on', v));
   }
 }

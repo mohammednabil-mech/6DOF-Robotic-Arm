@@ -1,7 +1,9 @@
 import { Simulation } from '../core/Simulation';
-import { IKMode, IKResult, IKSolution, IKTarget } from '../kinematics/InverseKinematics';
+import { Units } from '../core/Units';
+import { IKMode, IKResult, IKTarget } from '../kinematics/InverseKinematics';
 import { toDeg, toRad } from '../kinematics/Transformation';
 import { fmt, h, numberField, tip } from './dom';
+import { renderIKResults } from './ikResults';
 
 /** Right sidebar: Cartesian target, IK mode, solver settings, solutions. */
 export class IKPanel {
@@ -9,23 +11,31 @@ export class IKPanel {
   private inputs: Record<'x' | 'y' | 'z' | 'roll' | 'pitch' | 'yaw', HTMLInputElement>;
   private mode: IKMode = 'pose';
   private autoApply = true;
+  private practiceMode = false;
+  private autoInput: HTMLInputElement;
   private results = h('div', { class: 'ik-results' });
   private settings: Record<string, HTMLInputElement>;
   private oriRows: HTMLElement[] = [];
+  private xyzUnitLabels: HTMLElement[] = [];
+  private targetError = h('div', { class: 'field-error' });
+  private targetValidator: ((target: IKTarget) => string[]) | null = null;
 
-  constructor(private sim: Simulation) {
+  constructor(private sim: Simulation, private units: Units = new Units()) {
     const t = sim.ikTarget;
+    const positionStep = units.unit === 'mm' ? 10 : 0.01;
     this.inputs = {
-      x: numberField({ value: t.position[0], step: 0.01 }), y: numberField({ value: t.position[1], step: 0.01 }),
-      z: numberField({ value: t.position[2], step: 0.01 }),
+      x: numberField({ value: units.toDisplay(t.position[0]), step: positionStep }), y: numberField({ value: units.toDisplay(t.position[1]), step: positionStep }),
+      z: numberField({ value: units.toDisplay(t.position[2]), step: positionStep }),
       roll: numberField({ value: toDeg(t.rpy.roll), step: 1 }), pitch: numberField({ value: toDeg(t.rpy.pitch), step: 1 }),
       yaw: numberField({ value: toDeg(t.rpy.yaw), step: 1 }),
     };
-    const push = () => sim.setIKTarget(this.readTarget());
+    const push = () => this.commitInputTarget();
     Object.values(this.inputs).forEach((i) => i.addEventListener('input', push));
 
     const row = (label: string, el: HTMLElement, unit: string, ori = false) => {
-      const r = h('div', { class: 'field' }, h('label', {}, label), el, h('span', { class: 'unit' }, unit));
+      const unitLabel = h('span', { class: 'unit' }, unit);
+      if (['X', 'Y', 'Z'].includes(label)) this.xyzUnitLabels.push(unitLabel);
+      const r = h('div', { class: 'field' }, h('label', {}, label), el, unitLabel);
       if (ori) this.oriRows.push(r);
       return r;
     };
@@ -44,13 +54,14 @@ export class IKPanel {
     modePos.addEventListener('change', () => setMode('position'));
     modePose.addEventListener('change', () => setMode('pose'));
 
-    const auto = h('input', { type: 'checkbox', checked: true });
-    auto.addEventListener('change', () => (this.autoApply = auto.checked));
+    this.autoInput = h('input', { type: 'checkbox', checked: true });
+    this.autoInput.addEventListener('change', () => (this.autoApply = this.autoInput.checked));
 
     this.element = h('section', { class: 'card' },
       h('h3', {}, 'Inverse kinematics', tip('Numerical damped-least-squares solver with multiple seeds. It reports honestly when it cannot converge.')),
       h('div', { class: 'seg' }, h('label', {}, modePos, ' Position only'), h('label', {}, modePose, ' Full pose')),
-      row('X', this.inputs.x, 'm'), row('Y', this.inputs.y, 'm'), row('Z', this.inputs.z, 'm'),
+      row('X', this.inputs.x, units.label), row('Y', this.inputs.y, units.label), row('Z', this.inputs.z, units.label),
+      this.targetError,
       row('Roll', this.inputs.roll, '°', true), row('Pitch', this.inputs.pitch, '°', true), row('Yaw', this.inputs.yaw, '°', true),
       h('div', { class: 'ik-target-note' },
         h('strong', {}, 'Target pose'),
@@ -83,7 +94,7 @@ export class IKPanel {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn', onclick: () => this.useCurrent() }, 'Use current pose'),
         h('button', { class: 'btn primary', onclick: () => this.solve() }, 'Solve IK')),
-      h('label', { class: 'check' }, auto, ' Auto-apply best converged solution'),
+      h('label', { class: 'check' }, this.autoInput, ' Auto-apply best converged solution'),
       h('details', { class: 'details' }, h('summary', {}, 'Solver settings'),
         sr('Position tol.', 'posTol', 'mm', 'Converged when the position error is below this.'),
         sr('Orientation tol.', 'oriTol', '°', 'Converged when the rotation-vector error norm is below this (full-pose mode).'),
@@ -94,25 +105,70 @@ export class IKPanel {
       this.results);
 
     sim.on('ik', (r) => this.renderResults(r));
-    sim.on('target', (t) => this.writeTarget(t));
+    sim.on('target', (t) => { this.writeTarget(t); this.validateTarget(t); });
+    units.on('change', () => {
+      this.xyzUnitLabels.forEach((label) => { label.textContent = units.label; });
+      this.inputs.x.step = String(units.unit === 'mm' ? 10 : 0.01);
+      this.inputs.y.step = String(units.unit === 'mm' ? 10 : 0.01);
+      this.inputs.z.step = String(units.unit === 'mm' ? 10 : 0.01);
+      this.writeTarget(this.sim.ikTarget, true);
+    });
     this.renderResults(null);
+  }
+
+  get canAutoApply(): boolean { return this.autoApply && !this.practiceMode; }
+
+  setPracticeMode(enabled: boolean): void {
+    this.practiceMode = enabled;
+    this.autoInput.disabled = enabled;
+  }
+
+  setTargetValidator(validator: (target: IKTarget) => string[]): void {
+    this.targetValidator = validator;
+    this.validateTarget(this.readTarget());
+  }
+
+  private validateTarget(target: IKTarget): boolean {
+    const reasons = this.targetValidator?.(target) ?? [];
+    this.targetError.textContent = reasons.join(' ');
+    return reasons.length === 0;
+  }
+
+  private commitInputTarget(): void {
+    const target = this.readTarget();
+    if (this.validateTarget(target)) this.sim.setIKTarget(target);
   }
 
   private readTarget(): IKTarget {
     const v = (k: keyof IKPanel['inputs']) => parseFloat(this.inputs[k].value);
-    return { position: [v('x'), v('y'), v('z')], rpy: { roll: toRad(v('roll')), pitch: toRad(v('pitch')), yaw: toRad(v('yaw')) } };
+    return {
+      position: [this.units.fromDisplay(v('x')), this.units.fromDisplay(v('y')), this.units.fromDisplay(v('z'))],
+      rpy: { roll: toRad(v('roll')), pitch: toRad(v('pitch')), yaw: toRad(v('yaw')) },
+    };
   }
 
-  private writeTarget(t: IKTarget): void {
-    const set = (k: keyof IKPanel['inputs'], val: number, d: number) => { if (document.activeElement !== this.inputs[k]) this.inputs[k].value = fmt(val, d); };
-    set('x', t.position[0], 4); set('y', t.position[1], 4); set('z', t.position[2], 4);
+  private writeTarget(t: IKTarget, force = false): void {
+    const set = (k: keyof IKPanel['inputs'], val: number, d: number) => {
+      if (force || document.activeElement !== this.inputs[k]) this.inputs[k].value = fmt(val, d);
+    };
+    const positionDecimals = this.units.unit === 'mm' ? 1 : 4;
+    set('x', this.units.toDisplay(t.position[0]), positionDecimals);
+    set('y', this.units.toDisplay(t.position[1]), positionDecimals);
+    set('z', this.units.toDisplay(t.position[2]), positionDecimals);
     set('roll', toDeg(t.rpy.roll), 3); set('pitch', toDeg(t.rpy.pitch), 3); set('yaw', toDeg(t.rpy.yaw), 3);
   }
 
-  private useCurrent(): void { this.sim.setIKTarget(this.sim.currentPoseAsTarget()); }
+  private useCurrent(): void {
+    const target = this.sim.currentPoseAsTarget();
+    if (this.validateTarget(target)) this.sim.setIKTarget(target);
+  }
 
   solve(): void {
     const target = this.readTarget();
+    if (!this.validateTarget(target)) {
+      this.results.replaceChildren(h('div', { class: 'msg error' }, this.targetError.textContent));
+      return;
+    }
     const p = (k: string) => parseFloat(this.settings[k].value);
     const opts = {
       mode: this.mode, positionTolerance: p('posTol') / 1000, orientationTolerance: toRad(p('oriTol')),
@@ -124,21 +180,10 @@ export class IKPanel {
       return;
     }
     const res = this.sim.runIK(target, opts);
-    if (res.status === 'converged' && res.best && this.autoApply) this.sim.applySolution(res.best);
+    if (res.status === 'converged' && res.best && this.canAutoApply) this.sim.applySolution(res.best);
   }
 
   private renderResults(r: IKResult | null): void {
-    if (!r) { this.results.replaceChildren(h('div', { class: 'muted small' }, 'No IK result yet.')); return; }
-    const cls = r.status === 'converged' ? 'ok' : r.status === 'failed' ? 'warn' : 'error';
-    const out: HTMLElement[] = [h('div', { class: `msg ${cls}` }, r.message)];
-    const mkRow = (s: IKSolution, label: string, best: boolean) =>
-      h('div', { class: `sol ${best ? 'best' : ''}` },
-        h('div', { class: 'sol-head' }, h('strong', {}, label), h('span', { class: 'muted small' },
-          `Δpos ${fmt(s.positionError * 1000, 4)} mm · Δori ${fmt(toDeg(s.orientationError), 4)}° · ${s.iterations} it`),
-        h('button', { class: 'btn small', onclick: () => this.sim.applySolution(s) }, s.converged ? 'Apply' : 'Apply anyway')),
-        h('code', { class: 'angles' }, `[${s.q.map((v) => fmt(toDeg(v), 1)).join(', ')}]°` + (s.atLimits.length ? `  at limit: ${s.atLimits.map((i) => `J${i + 1}`).join(',')}` : '')));
-    if (r.solutions.length) r.solutions.forEach((s, i) => out.push(mkRow(s, `Solution ${i + 1}${i === 0 ? ' (closest)' : ''}`, i === 0)));
-    else if (r.best) out.push(mkRow(r.best, 'Best attempt (NOT converged)', false));
-    this.results.replaceChildren(...out);
+    this.results.replaceChildren(...renderIKResults(r, (solution) => this.sim.applySolution(solution)));
   }
 }

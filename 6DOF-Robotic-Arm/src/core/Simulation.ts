@@ -1,58 +1,129 @@
 import { Robot } from './Robot';
 import { Emitter } from './Emitter';
-import { RobotConfig, createDefaultConfig, cloneConfig } from './RobotConfig';
+import { EnvironmentConfig, RobotConfig, createDefaultConfig, cloneConfig, validateEnvironmentConfig } from './RobotConfig';
+import { CollisionHit, CollisionObstacle, collides, collisionBodies, getObstacles, stopAtContact } from './Collision';
 import { DHField } from '../kinematics/DHParameters';
-import { FKResult } from '../kinematics/ForwardKinematics';
+import { FKResult, geometricJacobian } from '../kinematics/ForwardKinematics';
+import { forwardKinematics } from '../kinematics/ForwardKinematics';
 import { IKOptions, IKResult, IKSolution, IKTarget, defaultIKOptions, solveIK } from '../kinematics/InverseKinematics';
 import { WorkspaceSamples, checkAgainstWorkspace, sampleWorkspace } from '../kinematics/WorkspaceSampler';
 import { TrajectoryPlanner } from '../trajectory/TrajectoryPlanner';
-import { forwardKinematics } from '../kinematics/ForwardKinematics';
 import { Vec3, toDeg } from '../kinematics/Transformation';
 import { mulberry32 } from '../math/LinearAlgebra';
+import { clampAngles } from '../kinematics/Limits';
+import { presetPositions } from './TargetValidation';
+import { MotionDynamics, MotionPlan, MotionSample, planMove, stepServo, validateMotionDynamics } from '../trajectory/MotionProfile';
 
 export interface StatusInfo { label: string; level: 'ok' | 'busy' | 'warn' | 'error' }
 export interface LogEntry { time: number; level: 'info' | 'warn' | 'error'; message: string }
+export type CollisionMode = 'stop' | 'warn' | 'off';
+export interface SimIKResult extends IKResult { collisionRejected: number }
+export type MotionMode = 'realistic' | 'instant';
+export interface MotionState {
+  mode: MotionMode;
+  speedOverride: number;
+  commanded: number[];
+  velocity: number[];
+  acceleration: number[];
+}
+export interface MotionTelemetry extends MotionSample { time: number; tcpSpeed: number }
 
 export interface SimEvents {
   joints: number[];
   gripper: number;
   config: RobotConfig;
-  ik: IKResult | null;
+  ik: SimIKResult | null;
   target: IKTarget;
   trajectory: null;
   workspace: WorkspaceSamples | null;
   status: StatusInfo;
   log: LogEntry;
+  collision: CollisionHit[];
+  motion: MotionState;
+  motionSample: MotionTelemetry;
 }
 
 export interface WorkspaceCheck { inside: boolean; nearest: number; voxel: number }
+
+export function filterIKCollisions(result: IKResult, isFree: (q: readonly number[]) => boolean): SimIKResult {
+  if (result.status !== 'converged') return { ...result, collisionRejected: 0 };
+  const solutions = result.solutions.filter((solution) => isFree(solution.q));
+  const collisionRejected = result.solutions.length - solutions.length;
+  if (collisionRejected === 0) return { ...result, collisionRejected: 0 };
+  if (solutions.length === 0) {
+    return {
+      ...result,
+      status: 'failed',
+      solutions: [],
+      best: null,
+      collisionRejected,
+      message: `No valid solution: all ${collisionRejected} converged solutions collide with the table`,
+    };
+  }
+  return {
+    ...result,
+    solutions,
+    best: solutions[0],
+    collisionRejected,
+    message: `${solutions.length} valid IK solution${solutions.length === 1 ? '' : 's'}; ${collisionRejected} colliding solution${collisionRejected === 1 ? '' : 's'} removed.`,
+  };
+}
 
 /** Central application state: robot, IK, trajectory, workspace. No rendering code lives here. */
 export class Simulation extends Emitter<SimEvents> {
   readonly robot: Robot;
   readonly planner: TrajectoryPlanner;
   ikOptions: IKOptions = defaultIKOptions();
-  ikResult: IKResult | null = null;
+  ikResult: SimIKResult | null = null;
   ikTarget: IKTarget;
   workspace: WorkspaceSamples | null = null;
   status: StatusInfo = { label: 'Ready', level: 'ok' };
   readonly logs: LogEntry[] = [];
-  private glide: { from: number[]; to: number[]; t: number; dur: number } | null = null;
+  private glide: { from: number[]; to: number[]; t: number; dur: number; profile: MotionPlan | null } | null = null;
+  private _motionMode: MotionMode = 'realistic';
+  private commanded: number[];
+  private servoVelocity: number[];
+  private servoAcceleration: number[];
+  private servoAccumulator = 0;
+  private motionTime = 0;
   private gripperOpening = 70;
+  private collisionMap: CollisionObstacle[];
+  private _collisionMode: CollisionMode = 'stop';
+  private activeCollisionKey: string | null = null;
 
   constructor(config: RobotConfig = createDefaultConfig()) {
     super();
     this.robot = new Robot(config);
-    this.planner = new TrajectoryPlanner(() => this.robot.limits);
+    this.collisionMap = getObstacles(this.robot.config);
+    this.commanded = this.robot.q.slice();
+    this.servoVelocity = this.robot.q.map(() => 0);
+    this.servoAcceleration = this.robot.q.map(() => 0);
+    this.planner = new TrajectoryPlanner(
+      () => this.robot.limits,
+      () => ({ dynamics: this.robot.config.dynamics, speed: this.robot.config.speedOverride }),
+    );
     this.planner.onChange = () => this.emit('trajectory', null);
     const fk = this.robot.fk();
-    this.ikTarget = { position: [...fk.position], rpy: { ...fk.rpy } };
+    const defaultPosition = presetPositions(this.robot.config).find((preset) => preset.id === 'front')?.position ?? fk.position;
+    this.ikTarget = { position: [...defaultPosition], rpy: { ...fk.rpy } };
   }
 
   get q(): number[] { return this.robot.q; }
   get fk(): FKResult { return this.robot.fk(); }
   get config(): RobotConfig { return this.robot.config; }
   get gripper(): number { return this.gripperOpening; }
+  get collisionMode(): CollisionMode { return this._collisionMode; }
+  get motionMode(): MotionMode { return this._motionMode; }
+  get commandedJoints(): number[] { return this.commanded.slice(); }
+  get motionState(): MotionState {
+    return {
+      mode: this._motionMode,
+      speedOverride: this.robot.config.speedOverride,
+      commanded: this.commanded.slice(),
+      velocity: this.servoVelocity.slice(),
+      acceleration: this.servoAcceleration.slice(),
+    };
+  }
 
   // ---- logging / status -------------------------------------------------
   log(level: LogEntry['level'], message: string): void {
@@ -66,25 +137,141 @@ export class Simulation extends Emitter<SimEvents> {
     this.emit('status', this.status);
   }
 
+  setCollisionMode(mode: CollisionMode): void {
+    this._collisionMode = mode;
+    if (mode === 'off') this.updateCollisionState([]);
+  }
+
+  setMotionMode(mode: MotionMode): void {
+    if (this._motionMode === mode) return;
+    this._motionMode = mode;
+    this.glide = null;
+    this.planner.pause();
+    this.commanded = this.robot.q.slice();
+    this.servoVelocity.fill(0);
+    this.servoAcceleration.fill(0);
+    this.servoAccumulator = 0;
+    this.emit('motion', this.motionState);
+    this.setStatus('Ready', 'ok');
+  }
+
+  setSpeedOverride(value: number): string | null {
+    if (!Number.isFinite(value) || value < 0.1 || value > 1) return 'Speed override must be between 0.1 and 1.0.';
+    this.robot.config.speedOverride = value;
+    this.emit('motion', this.motionState);
+    return null;
+  }
+
+  setMotionDynamics(dynamics: MotionDynamics): string | null {
+    const error = validateMotionDynamics(dynamics, this.robot.q.length);
+    if (error) return error;
+    this.robot.config.dynamics = {
+      maxVelocity: [...dynamics.maxVelocity],
+      maxAcceleration: [...dynamics.maxAcceleration],
+      ...(dynamics.maxJerk ? { maxJerk: [...dynamics.maxJerk] } : {}),
+    };
+    this.emit('motion', this.motionState);
+    return null;
+  }
+
+  private emitMotion(): void {
+    this.emit('motion', this.motionState);
+  }
+
+  private emitMotionTelemetry(dt: number): void {
+    const qd = this.servoVelocity.slice();
+    const jacobian = geometricJacobian(this.robot.fk());
+    const linearVelocity = [0, 0, 0].map((row) =>
+      qd.reduce((sum, velocity, joint) => sum + jacobian[row][joint] * velocity, 0));
+    this.motionTime += dt;
+    this.emit('motionSample', {
+      time: this.motionTime,
+      q: this.robot.q.slice(),
+      qd,
+      qdd: this.servoAcceleration.slice(),
+      tcpSpeed: Math.hypot(...linearVelocity),
+    });
+    this.emitMotion();
+  }
+
+  private isCollisionFree(q: readonly number[]): boolean {
+    return !collides(collisionBodies(this.robot.config, q), this.collisionMap).colliding;
+  }
+
+  private updateCollisionState(hits: CollisionHit[]): void {
+    this.emit('collision', hits);
+    if (hits.length === 0) {
+      this.activeCollisionKey = null;
+      if (this.status.label.startsWith('Collision')) this.setStatus('Ready', 'ok');
+      return;
+    }
+    const key = hits.map((hit) => `${hit.jointIndex}:${hit.obstacle}`).sort().join('|');
+    if (key !== this.activeCollisionKey) {
+      const first = hits[0];
+      this.log(this._collisionMode === 'warn' ? 'warn' : 'error', `Collision: J${first.jointIndex} vs ${first.obstacle}.`);
+      this.activeCollisionKey = key;
+    }
+    const first = hits[0];
+    this.setStatus(`${this._collisionMode === 'warn' ? 'Collision warning' : 'Collision'}: J${first.jointIndex} vs ${first.obstacle}`,
+      this._collisionMode === 'warn' ? 'warn' : 'error');
+  }
+
   // ---- joints -----------------------------------------------------------
   private applyAngles(q: readonly number[]): number[] {
-    const hit = this.robot.setAngles(q);
+    const desired = clampAngles(q, this.robot.limits);
+    const hit = q.flatMap((angle, i) => (Math.abs(angle - desired[i]) > 1e-12 ? [i] : []));
+    if (this._collisionMode !== 'off') {
+      const result = collides(collisionBodies(this.robot.config, desired), this.collisionMap);
+      if (result.colliding && this._collisionMode === 'stop') {
+        const free = stopAtContact(this.robot.q, desired, (candidate) => this.isCollisionFree(candidate));
+        this.glide = null;
+        this.planner.pause();
+        this.robot.setAngles(free);
+        this.commanded = this.robot.q.slice();
+        this.servoVelocity.fill(0);
+        this.servoAcceleration.fill(0);
+        this.updateCollisionState(result.hits);
+        this.emit('joints', this.robot.q);
+        this.emitMotion();
+        return hit;
+      }
+      this.robot.setAngles(desired);
+      this.updateCollisionState(result.hits);
+      this.emit('joints', this.robot.q);
+      return hit;
+    }
+    this.robot.setAngles(desired);
+    this.updateCollisionState([]);
     this.emit('joints', this.robot.q);
     return hit;
   }
 
-  /** Immediate set (user dragging a slider). Cancels any glide; does not stop a running trajectory. */
+  /** Slider input is a command in realistic mode and remains immediate in Instant mode. */
   setJoint(i: number, rad: number): void {
     this.glide = null;
+    if (this._motionMode === 'realistic') {
+      const limit = this.robot.limits[i];
+      this.commanded[i] = Math.min(limit.max, Math.max(limit.min, rad));
+      this.emitMotion();
+      return;
+    }
     const q = this.robot.q;
     q[i] = rad;
     const hit = this.applyAngles(q);
+    this.commanded = this.robot.q.slice();
+    this.servoVelocity.fill(0);
+    this.servoAcceleration.fill(0);
+    this.emitMotion();
     if (hit.length) this.log('warn', `J${i + 1} clamped to its limit.`);
   }
 
   setJoints(q: readonly number[]): void {
     this.glide = null;
     const hit = this.applyAngles(q);
+    this.commanded = this.robot.q.slice();
+    this.servoVelocity.fill(0);
+    this.servoAcceleration.fill(0);
+    this.emitMotion();
     if (hit.length) this.log('warn', `Clamped to limits: ${hit.map((i) => `J${i + 1}`).join(', ')}.`);
   }
 
@@ -97,8 +284,37 @@ export class Simulation extends Emitter<SimEvents> {
 
   glideTo(q: readonly number[], duration = 0.8): void {
     this.planner.pause();
-    this.glide = { from: this.robot.q, to: this.robot.limits.map((l, i) => Math.min(l.max, Math.max(l.min, q[i]))), t: 0, dur: Math.max(0.05, duration) };
+    const from = this.robot.q.slice();
+    const to = this.robot.limits.map((l, i) => Math.min(l.max, Math.max(l.min, q[i])));
+    const profile = this._motionMode === 'realistic'
+      ? planMove(from, to, this.robot.config.dynamics, this.robot.config.speedOverride)
+      : null;
+    const dur = Math.max(0.05, duration, profile?.duration ?? 0);
+    this.glide = { from, to, t: 0, dur, profile };
+    this.commanded = to.slice();
+    this.servoVelocity.fill(0);
+    this.servoAcceleration.fill(0);
+    this.emitMotion();
     this.setStatus('Moving', 'busy');
+  }
+
+  stopMotion(): void {
+    this.glide = null;
+    this.planner.pause();
+    if (this._motionMode === 'realistic') {
+      this.commanded = this.robot.q.map((angle, i) => {
+        const velocity = this.servoVelocity[i];
+        const brakingDistance = velocity * Math.abs(velocity) / (2 * this.robot.config.dynamics.maxAcceleration[i]);
+        const limit = this.robot.limits[i];
+        return Math.max(limit.min, Math.min(limit.max, angle + brakingDistance));
+      });
+    } else {
+      this.commanded = this.robot.q.slice();
+      this.servoVelocity.fill(0);
+      this.servoAcceleration.fill(0);
+    }
+    this.emitMotion();
+    this.setStatus(this._motionMode === 'realistic' ? 'Stopping' : 'Ready', this._motionMode === 'realistic' ? 'busy' : 'ok');
   }
 
   zeroPose(): void { this.glideTo(new Array(6).fill(0)); this.log('info', 'Moving to zero pose (q = 0).'); }
@@ -112,11 +328,16 @@ export class Simulation extends Emitter<SimEvents> {
     if (!Number.isFinite(minRad) || !Number.isFinite(maxRad)) return 'Limits must be numbers.';
     if (minRad >= maxRad) return 'Minimum must be smaller than maximum.';
     this.robot.limits[i] = { min: minRad, max: maxRad };
+    this.commanded[i] = Math.max(minRad, Math.min(maxRad, this.commanded[i]));
     this.robot.invalidate();
     this.workspace = null;
     this.emit('workspace', null);
     this.emit('config', this.robot.config);
     this.emit('joints', this.robot.q);
+    this.emitMotion();
+    this.updateCollisionState(this._collisionMode === 'off'
+      ? []
+      : collides(collisionBodies(this.robot.config, this.robot.q), this.collisionMap).hits);
     const prob = this.planner.limitProblems();
     if (prob.length) this.log('warn', `Waypoints now outside limits: ${prob.join('; ')}`);
     return null;
@@ -137,12 +358,34 @@ export class Simulation extends Emitter<SimEvents> {
     this.log('info', 'Robot configuration reset to defaults.');
   }
 
+  setEnvironment(environment: EnvironmentConfig): string | null {
+    const error = validateEnvironmentConfig(environment, this.robot.config.visual.baseRadius);
+    if (error) {
+      this.log('warn', error);
+      return error;
+    }
+    const config = cloneConfig(this.robot.config);
+    config.environment = environment;
+    this.robot.setConfig(config);
+    this.afterGeometryChange();
+    return null;
+  }
+
   private afterGeometryChange(): void {
+    this.glide = null;
+    this.commanded = this.robot.q.slice();
+    this.servoVelocity.fill(0);
+    this.servoAcceleration.fill(0);
     this.robot.invalidate();
+    this.collisionMap = getObstacles(this.robot.config);
     this.workspace = null;
     this.emit('workspace', null);
     this.emit('config', this.robot.config);
     this.emit('joints', this.robot.q);
+    this.emitMotion();
+    this.updateCollisionState(this._collisionMode === 'off'
+      ? []
+      : collides(collisionBodies(this.robot.config, this.robot.q), this.collisionMap).hits);
   }
 
   // ---- inverse kinematics ----------------------------------------------
@@ -156,14 +399,17 @@ export class Simulation extends Emitter<SimEvents> {
     return { position: [...fk.position], rpy: { ...fk.rpy } };
   }
 
-  runIK(target: IKTarget, partial: Partial<IKOptions> = {}): IKResult {
+  runIK(target: IKTarget, partial: Partial<IKOptions> = {}): SimIKResult {
     this.setStatus('Solving IK…', 'busy');
     this.ikOptions = { ...this.ikOptions, ...partial };
     this.ikTarget = { position: [...target.position], rpy: { ...target.rpy } };
-    const res = solveIK(this.robot.dh, this.robot.limits, target, this.robot.q, {
+    const solved = solveIK(this.robot.dh, this.robot.limits, target, this.robot.q, {
       ...this.ikOptions,
       extraSeeds: [this.robot.config.homeAngles],
     });
+    const res = this._collisionMode === 'off'
+      ? { ...solved, collisionRejected: 0 }
+      : filterIKCollisions(solved, (q) => this.isCollisionFree(q));
     this.ikResult = res;
     this.emit('target', this.ikTarget);
     this.emit('ik', res);
@@ -198,9 +444,34 @@ export class Simulation extends Emitter<SimEvents> {
   playTrajectory(): void {
     this.glide = null;
     const first = this.planner.state === 'idle' || this.planner.state === 'finished';
+    if (this._collisionMode !== 'off') {
+      let segmentStart = 0;
+      for (let segment = 0; segment < this.planner.waypoints.length - 1; segment++) {
+        const segmentDuration = this.planner.getSegmentDuration(segment);
+        for (let sample = 0; sample <= 60; sample++) {
+          const time = segmentStart + (sample / 60) * segmentDuration;
+          const q = this.planner.sampleAt(time);
+          if (!q) continue;
+          const result = collides(collisionBodies(this.robot.config, q), this.collisionMap);
+          if (result.colliding) {
+            const hit = result.hits[0];
+            const message = `Trajectory blocked: segment ${segment + 1}, J${hit.jointIndex} vs ${hit.obstacle}.`;
+            this.planner.reset();
+            this.updateCollisionState(result.hits);
+            this.log('error', message);
+            this.setStatus('Trajectory collision', 'error');
+            return;
+          }
+        }
+        segmentStart += segmentDuration;
+      }
+    }
     const r = this.planner.play();
     if (!r.ok) { this.log('error', r.error ?? 'Cannot play.'); this.setStatus('Trajectory error', 'error'); return; }
-    if (first && this.planner.waypoints.length) this.applyAngles(this.planner.waypoints[0].q);
+    if (first && this.planner.waypoints.length) {
+      this.applyAngles(this.planner.waypoints[0].q);
+      if (this.planner.state !== 'playing') return;
+    }
     this.setStatus('Trajectory playing', 'busy');
   }
   pauseTrajectory(): void { this.planner.pause(); this.setStatus('Trajectory paused', 'warn'); }
@@ -208,7 +479,7 @@ export class Simulation extends Emitter<SimEvents> {
   resetTrajectory(): void {
     const q = this.planner.reset();
     if (q) this.applyAngles(q);
-    this.setStatus('Ready', 'ok');
+    if (!this.status.label.startsWith('Collision')) this.setStatus('Ready', 'ok');
   }
 
   /** End-effector path of the planned trajectory (for display). */
@@ -246,16 +517,60 @@ export class Simulation extends Emitter<SimEvents> {
       const g = this.glide;
       g.t += dt;
       const u = Math.min(1, g.t / g.dur);
-      const s = u * u * (3 - 2 * u);
-      this.applyAngles(g.from.map((v, i) => v + (g.to[i] - v) * s));
-      if (u >= 1) { this.glide = null; this.setStatus('Ready', 'ok'); }
+      if (g.profile) {
+        const timeScale = g.profile.duration > 0 ? g.profile.duration / g.dur : 0;
+        const sample = g.profile.sample(g.t * timeScale);
+        this.servoVelocity = sample.qd.map((value) => value * timeScale);
+        this.servoAcceleration = sample.qdd.map((value) => value * timeScale * timeScale);
+        this.applyAngles(sample.q);
+      } else {
+        const s = u * u * (3 - 2 * u);
+        const sd = 6 * u * (1 - u) / g.dur;
+        const sdd = 6 * (1 - 2 * u) / (g.dur * g.dur);
+        this.servoVelocity = g.from.map((value, i) => (g.to[i] - value) * sd);
+        this.servoAcceleration = g.from.map((value, i) => (g.to[i] - value) * sdd);
+        this.applyAngles(g.from.map((v, i) => v + (g.to[i] - v) * s));
+      }
+      if (u >= 1 && this.glide === g) {
+        this.glide = null;
+        this.servoVelocity.fill(0);
+        this.servoAcceleration.fill(0);
+        this.setStatus('Ready', 'ok');
+      }
     }
     if (this.planner.state === 'playing') {
-      const q = this.planner.advance(dt);
-      if (q) this.applyAngles(q);
+      this.planner.advance(dt);
+      const sample = this.planner.sampleKinematicsAt(this.planner.time);
+      if (sample) {
+        this.applyAngles(sample.q);
+        this.servoVelocity = sample.qd;
+        this.servoAcceleration = sample.qdd;
+      }
       this.emit('trajectory', null);
       if (this.planner.isFinished()) { this.setStatus('Trajectory finished', 'ok'); this.log('info', 'Trajectory finished.'); }
+    } else if (!this.glide && this._motionMode === 'realistic') {
+      const step = 1 / 240;
+      this.servoAccumulator += dt;
+      while (this.servoAccumulator >= step) {
+        const sample = stepServo(this.robot.q, this.servoVelocity, this.commanded, this.robot.config.dynamics, step);
+        this.servoVelocity = sample.qd;
+        this.servoAcceleration = sample.qdd;
+        this.applyAngles(sample.q);
+        if (this.robot.q.some((value, i) => Math.abs(value - sample.q[i]) > 1e-10)) {
+          this.commanded = this.robot.q.slice();
+          this.servoVelocity.fill(0);
+          this.servoAcceleration.fill(0);
+        }
+        this.servoAccumulator -= step;
+      }
+      if (this.status.label === 'Stopping' &&
+          this.commanded.every((value, i) => Math.abs(value - this.robot.q[i]) < 1e-8) &&
+          this.servoVelocity.every((value) => Math.abs(value) < 1e-8)) this.setStatus('Ready', 'ok');
+    } else if (!this.glide) {
+      this.servoVelocity.fill(0);
+      this.servoAcceleration.fill(0);
     }
+    this.emitMotionTelemetry(dt);
   }
 
   /** Re-export for UI formatting convenience. */

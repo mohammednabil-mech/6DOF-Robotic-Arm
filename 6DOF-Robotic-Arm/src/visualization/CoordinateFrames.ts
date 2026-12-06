@@ -12,22 +12,22 @@ export function makeAxes(length: number): THREE.LineSegments {
 }
 
 /** Text sprite; returns null when no DOM is available (unit tests). */
-export function makeLabelSprite(text: string, size = 0.07): THREE.Sprite | null {
+export function makeLabelSprite(text: string, size = 0.07, options: { canvasWidth?: number } = {}): THREE.Sprite | null {
   if (typeof document === 'undefined') return null;
   const c = document.createElement('canvas');
-  c.width = 128; c.height = 64;
+  c.width = options.canvasWidth ?? 128; c.height = 64;
   const ctx = c.getContext('2d');
   if (!ctx) return null;
   ctx.font = 'bold 40px system-ui, sans-serif';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
   ctx.lineWidth = 8; ctx.strokeStyle = 'rgba(0,0,0,0.75)';
-  ctx.strokeText(text, 64, 32);
+  ctx.strokeText(text, c.width / 2, 32);
   ctx.fillStyle = '#ffffff';
-  ctx.fillText(text, 64, 32);
+  ctx.fillText(text, c.width / 2, 32);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }));
-  s.scale.set(size * 2, size, 1);
+  s.scale.set(size * 2 * c.width / 128, size, 1);
   s.renderOrder = 21;
   return s;
 }
