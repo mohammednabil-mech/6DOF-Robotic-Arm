@@ -1,5 +1,9 @@
 # 6-DOF Robotic Arm Simulator
 
+By **Mohammed Nabil**, Mechatronics Engineering, UET Peshawar.
+
+![The simulator](docs/screenshot.png)
+
 Interactive, browser-based simulator of a six-axis industrial arm: 3D visualisation (Three.js), forward kinematics,
 numerical inverse kinematics (damped least squares), editable standard-DH table, homogeneous matrices, joint-space
 trajectories and an approximate workspace cloud. Stack: **TypeScript · Three.js · Vite · Vitest**.
@@ -129,3 +133,7 @@ Default tolerances: 0.1 mm position, 0.057° orientation (configurable in the IK
 
 Collision checks approximate moving parts as capsules against table AABBs and a floor plane; they do not detect self-collision and may miss details of the visual model. Target validation checks the target ball against the table, legs, rails, floor, and a base keep-out cylinder, but not against moving arm links. The gripper is modelled as a 50 mm radius capsule that ends at the TCP, so a ball resting on the table can be reached, but thin finger contact is only approximated. Workspace guidance is sampled and approximate; displayed bounds can only underestimate the true extent. Analytic IK supports the current standard-DH elbow geometry and spherical wrist only, and reports singular configurations without claiming unique answers. Motion limits are kinematic; masses, gravity, torques, and self-collision are not modeled. Trajectories are joint-space only (the Cartesian path between waypoints is not a straight line).
 Gimbal-lock RPY targets are ambiguous by nature.
+
+## Licence
+
+[MIT](LICENSE) © 2026 Mohammed Nabil
