@@ -222,3 +222,15 @@ table.dh tbody th { text-align: left; color: var(--muted); }
   #app.bottom-collapsed .bottom { min-height: 38px; }
   .brand .sub { display: none; }
 }
+
+/* Phones: keep the top bar on one line. */
+@media (max-width: 600px) {
+  .topbar { padding: 0 8px; gap: 8px; }
+  .topbar .brand { min-width: 0; gap: 8px; }
+  .topbar .brand strong { display: block; font-size: 13px; line-height: 1.2; }
+  .topbar .sub, #status-pill.ok { display: none; }
+  .topbar .unit-control { font-size: 0; }
+  .topbar .unit-control select { font-size: 12px; }
+  .topbar .top-actions { gap: 6px; flex-wrap: nowrap; }
+  .topbar .btn.small { white-space: nowrap; padding: 6px 8px; }
+}

@@ -52,22 +52,27 @@ export function collisionBodies(config: RobotConfig, q: readonly number[]): Coll
         config.visual.jointRadius[i]);
     }
 
-    const dEnd = add3(origin, scale3(zAxis, row.d));
+    // The last link stops where the gripper begins, as in the 3D model; the gripper has its own capsule below.
+    const d = i === config.dh.length - 1 ? Math.max(0, row.d - config.visual.gripperCollisionLength) : row.d;
+    const dEnd = add3(origin, scale3(zAxis, d));
     const dStart = i === 0
       ? [0, 0, config.visual.baseHeight + config.visual.linkRadius[i]] as Vec3
       : origin;
     addBody(bodies, jointIndex, dStart, dEnd, config.visual.linkRadius[i]);
 
     const frameEnd = pointAt(fk, i + 1);
-    addBody(bodies, jointIndex, dEnd, frameEnd, config.visual.linkRadius[i]);
+    if (i < config.dh.length - 1) addBody(bodies, jointIndex, dEnd, frameEnd, config.visual.linkRadius[i]);
   });
 
   const tcp = pointAt(fk, config.dh.length);
   const toolAxis = column(fk.frames[config.dh.length], 2);
+  // The capsule's rounded end stops at the TCP (not one radius beyond it), so the fingertips can reach objects
+  // resting on the table.
+  const { gripperCollisionLength: length, gripperCollisionRadius: radius } = config.visual;
   addBody(bodies, config.dh.length,
-    add3(tcp, scale3(toolAxis, -config.visual.gripperCollisionLength)),
-    tcp,
-    config.visual.gripperCollisionRadius);
+    add3(tcp, scale3(toolAxis, -Math.max(length, radius + 0.01))),
+    add3(tcp, scale3(toolAxis, -radius)),
+    radius);
   return bodies;
 }
 
