@@ -2,11 +2,14 @@
 
 By **Mohammed Nabil**, Mechatronics Engineering, UET Peshawar.
 
+![Pick and place: the cube, cylinder and sphere go into the bin one after another](docs/demo.gif)
+
 ![The simulator](docs/screenshot.png)
 
 Interactive, browser-based simulator of a six-axis industrial arm: 3D visualisation (Three.js), forward kinematics,
-numerical inverse kinematics (damped least squares), editable standard-DH table, homogeneous matrices, joint-space
-trajectories and an approximate workspace cloud. Stack: **TypeScript · Three.js · Vite · Vitest**.
+numerical inverse kinematics (damped least squares), editable standard-DH table, homogeneous matrices, joint-space and
+Cartesian trajectories, collision checking (GJK, including self-collision), pick-and-place with a collection bin,
+singularity analysis and guided exercises. Stack: **TypeScript · Three.js · Vite · Vitest**.
 
 ## Run
 
@@ -18,6 +21,23 @@ npm test           # automated engineering tests
 ```
 
 Requires Node.js 18+ (developed with Node 22). The build uses a relative base (`base: './'`), so `dist/` can be served from any sub-path (e.g. GitHub Pages).
+
+## Pick and place
+
+1. Run `npm run dev` and open the address it prints.
+2. Open **Simulation Tools**, then **Pick & place**.
+3. Press **Pick and place all three**. The arm moves the cube, cylinder and sphere into the bin one after another and
+   shows the progress (`Object 2 of 3`). **Cancel** stops the run; **Reset objects** puts the objects back.
+
+A single object can also be moved: choose it, press **Place in collection bin** (or type a destination), then
+**Start pick and place**. Every motion is planned and checked for collisions before the arm moves. For the bin, the
+planner offers several set-down spots and takes one where the open gripper clears the bin walls and the objects
+already inside.
+
+## Test results
+
+`npm test`: **317 tests in 39 files, all passing.** `npm run build` type-checks and builds without errors.
+The tests cover, among other things, all six orders of placing the three objects in the bin.
 
 ## Conventions (important)
 
@@ -42,7 +62,7 @@ Requires Node.js 18+ (developed with Node 22). The build uses a relative base (`
 | 6 | 0° | 0.12 | 0 | 0° |
 
 Limits (°): J1 ±170, J2 ±110, J3 ±130, J4 ±180, J5 ±120, J6 ±360. Zero pose (q = 0): upper arm vertical, forearm/tool along +x,
-TCP = (0.67, 0, 0.85) m. Rigorous reach bound Σ√(a²+d²) = 1.432 m. Realistic motion uses configured joint velocity and acceleration limits (and optional jerk limits); it does not model rigid-body forces, gravity, or torque. Table collision checking uses an approximate capsule model.
+TCP = (0.67, 0, 0.85) m. Rigorous reach bound Σ√(a²+d²) = 1.432 m. Realistic motion uses configured joint velocity and acceleration limits (and optional jerk limits); it does not model rigid-body forces, gravity, or torque. Collision checking tests convex shapes with GJK distances.
 
 The robot is mounted near the back edge of a configurable workbench (default: 2.0 m wide on Y × 1.3 m deep on X, 0.75 m high). The default robot axis is 0.30 m from the back edge. Its top surface is z = 0 in the robot base frame, and the floor is at z = −table height. The Environment card edits table dimensions in millimetres and offers back-centre, back-left, back-right and table-centre mount presets. The base plate must remain fully supported by the tabletop. Table, mount and reserved work objects are stored in `RobotConfig.environment`; work-object sizes are full XYZ extents in metres (cylinders use equal X/Y sizes and spheres equal XYZ sizes). The robot base frame remains the reference for all coordinates.
 
@@ -54,17 +74,20 @@ The 3D model is **generated from the DH table** (`RobotModel.ts`), so geometry a
 
 ```
 src/
-  core/           Robot, RobotConfig (DH, limits, visual/environment/target dims), Simulation, Collision, TargetValidation, Units, Emitter
-  kinematics/     Transformation, DHParameters, ForwardKinematics (+Jacobian), InverseKinematics, AnalyticIK, WorkspaceSampler, WorkspaceSlice
-  math/           LinearAlgebra (solver, seeded PRNG)
-  trajectory/     TrajectoryPlanner, MotionProfile
-  visualization/  Scene, Environment, RobotModel, Dimensions, CoordinateFrames, Overlays (target/path), Workspace, convert
-  components/     JointControls, TargetPanel, IKPanel, GuidePanel, MotionPanel, DHTable, MatrixPanel, StatusPanel, TrajectoryPanel, WorkspacePanel, ViewControls, RobotPanel
+  core/           Robot, RobotConfig, Simulation, Collision, ManipulationController, objects, modes, validation, units
+  collision/      CollisionChecker, GJK distances, convex shapes, robot geometry
+  kinematics/     transforms, DH, forward / numeric / analytic IK, Jacobian, singularity, workspace, reach map
+  manipulation/   grasp model, pick-and-place planner
+  trajectory/     joint-space and Cartesian planners, motion profiles
+  learning/       DH exercise, exercise registry
+  math/           linear algebra, seeded random numbers
+  visualization/  Three.js scene, environment, robot model, overlays
+  components/     user-interface panels
   styles/main.css
   main.ts
-tests/            kinematics, ik, trajectory(+workspace), robotmodel
+tests/            39 test files
 ```
-The math/state layers (`core/`, `kinematics/`, `trajectory/`, `math/`) have no dependency on Three.js or the DOM.
+The math and kinematics layers have no dependency on Three.js or the DOM.
 
 ## Inverse kinematics — what it does and does not guarantee
 
@@ -86,8 +109,8 @@ proves reachability: confirm with IK.
 The **Table reach map** checks tabletop grid points with the numeric IK solver and filters collision-rejected solutions. It runs in
 small animation-frame chunks, can be cancelled, and reports sampled area coverage and maximum solved radius. Green cells have at least
 one collision-free solution; red cells were not solved and do not prove unreachability. The mount comparison evaluates back-centre,
-back-left, back-right and table-centre layouts on independent configuration copies. The default UI TCP height clears the configured
-gripper capsule; lower heights may correctly show collision-limited cells.
+back-left, back-right and table-centre layouts on independent configuration copies. The default UI TCP height clears the
+gripper; lower heights may correctly show collision-limited cells.
 
 ## Analytic IK guide
 
@@ -121,18 +144,26 @@ kinematic motion constraints, not a rigid-body dynamics or torque simulation.
 * Trajectory: limit validation, endpoints, play/pause/resume/reset; workspace sampling bounds.
 * Motion profiles: synchronized trapezoidal and jerk-bounded S-curve limits, triangular/zero moves, speed scaling, servo following,
   realistic/instant simulation controls, and profiled trajectory easing.
-* Environment/collision/target: config cloning, collision-free home/zero poses, sampled capsule/table contacts, stop-at-contact, trajectory checks, IK solution filtering, target validation/presets, unit conversions, and TCP error calculation.
+* Environment/collision/target: config cloning, collision-free home/zero poses, sampled table contacts, stop-at-contact, trajectory checks, IK solution filtering, target validation/presets, unit conversions, and TCP error calculation.
 * Analytic IK: 200 deterministic FK→analytic IK→FK pose round trips, verification of every returned branch, unsupported DH structure, reach failure, approach frames, and numeric DLS agreement.
 * Workspace slicing: XZ/XY/YZ slab membership and preservation of sampler bounds/radius.
 * Table reach map: front-point solution, distant-point rejection, area coverage, and unchanged live simulation state.
 * 3D scene graph frames equal the FK frames (max deviation ~1e-15).
+* Collision engine and GJK distances, Cartesian paths, grasp and release checks, pick-and-place controller, bin placement in every order.
 
 Default tolerances: 0.1 mm position, 0.057° orientation (configurable in the IK panel).
 
 ## Known limitations
 
-Collision checks approximate moving parts as capsules against table AABBs and a floor plane; they do not detect self-collision and may miss details of the visual model. Target validation checks the target ball against the table, legs, rails, floor, and a base keep-out cylinder, but not against moving arm links. The gripper is modelled as a 50 mm radius capsule that ends at the TCP, so a ball resting on the table can be reached, but thin finger contact is only approximated. Workspace guidance is sampled and approximate; displayed bounds can only underestimate the true extent. Analytic IK supports the current standard-DH elbow geometry and spherical wrist only, and reports singular configurations without claiming unique answers. Motion limits are kinematic; masses, gravity, torques, and self-collision are not modeled. Trajectories are joint-space only (the Cartesian path between waypoints is not a straight line).
-Gimbal-lock RPY targets are ambiguous by nature.
+* Motion limits are kinematic. Masses, gravity, torques and grasp forces are not simulated; a grasp is a rigid attachment
+  once the fingers reach contact.
+* Collision shapes are convex approximations of the visual model.
+* The upper arm can touch the base column when joint 2 passes about +4.5°, so some moves are refused.
+* The **Above base** target preset lies inside the base column: every solution collides with the robot itself, so it
+  cannot be reached.
+* Workspace guidance is sampled; the displayed bounds can only underestimate the true extent.
+* Analytic IK supports the default standard-DH elbow geometry with a spherical wrist only.
+* Roll/pitch/yaw targets are ambiguous at gimbal lock.
 
 ## Licence
 

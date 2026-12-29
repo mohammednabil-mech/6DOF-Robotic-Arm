@@ -76,7 +76,7 @@ export class JointControls {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn', onclick: () => sim.zeroPose(), title: 'Set all joint angles to 0' }, 'Reset to zero'),
         h('button', { class: 'btn', onclick: () => sim.homePose(), title: 'Move to the ready pose' }, 'Home pose'),
-        h('button', { class: 'btn', onclick: () => sim.randomPose(), title: 'Random pose inside the joint limits' }, 'Random'),
+        h('button', { class: 'btn', onclick: () => sim.randomPose(), title: 'Random collision-free pose inside the joint limits (when collision checking is on)' }, 'Random'),
         h('button', { class: 'btn', onclick: () => sim.stopMotion(), title: 'Decelerate and stop all motion' }, 'Stop')),
       list,
       h('div', { class: 'gripper-control' },

@@ -1,6 +1,6 @@
-import { Simulation } from '../core/Simulation';
+import { SimIKResult, Simulation } from '../core/Simulation';
 import { Units } from '../core/Units';
-import { IKMode, IKResult, IKTarget } from '../kinematics/InverseKinematics';
+import { IKMode, IKTarget } from '../kinematics/InverseKinematics';
 import { toDeg, toRad } from '../kinematics/Transformation';
 import { fmt, h, numberField, tip } from './dom';
 import { renderIKResults } from './ikResults';
@@ -113,6 +113,7 @@ export class IKPanel {
       this.inputs.z.step = String(units.unit === 'mm' ? 10 : 0.01);
       this.writeTarget(this.sim.ikTarget, true);
     });
+    this.writeTarget(sim.ikTarget, true); // same rounding as later updates (no raw floating-point digits)
     this.renderResults(null);
   }
 
@@ -183,7 +184,7 @@ export class IKPanel {
     if (res.status === 'converged' && res.best && this.canAutoApply) this.sim.applySolution(res.best);
   }
 
-  private renderResults(r: IKResult | null): void {
+  private renderResults(r: SimIKResult | null): void {
     this.results.replaceChildren(...renderIKResults(r, (solution) => this.sim.applySolution(solution)));
   }
 }

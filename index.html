@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>6-DOF Robotic Arm Simulator</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232563eb'/%3E%3Cpath d='M9 24 L14 13 L22 9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='14' cy='13' r='2.5' fill='white'/%3E%3C/svg%3E" />
     <meta name="description" content="Interactive 6-DOF robotic arm simulator with forward/inverse kinematics, DH parameters, trajectories and workspace." />
   </head>
   <body>
@@ -13,7 +14,8 @@
           <span class="logo">⚙</span>
           <div><strong>6-DOF Robotic Arm Simulator</strong><span class="sub">FK · IK · DH · Trajectory · Workspace</span></div>
         </div>
-        <div class="top-actions">
+        <div id="top-actions" class="top-actions">
+          <div id="mode-switcher"></div>
           <span id="status-pill" class="pill ok">Ready</span>
           <label class="unit-control" for="unit-select">Length
             <select id="unit-select" class="sel" aria-label="Length display units">
@@ -22,13 +24,13 @@
             </select>
           </label>
           <button id="theme-btn" class="btn small" title="Toggle light / dark theme">☾ Dark</button>
-          <button id="bottom-btn" class="btn small" title="Collapse / expand the bottom panel">▾ Panel</button>
+          <button id="bottom-btn" class="btn small" type="button" title="Show or hide Engineering Analysis" aria-controls="bottom" aria-expanded="true">Analysis</button>
         </div>
       </header>
-      <main class="layout">
-        <aside id="left" class="sidebar"></aside>
+      <main id="workspace-layout" class="layout left-panel-hidden right-panel-hidden">
+        <aside id="left" class="sidebar" aria-label="Joint Control"></aside>
         <section id="viewport" class="viewport"></section>
-        <aside id="right" class="sidebar"></aside>
+        <aside id="right" class="sidebar" aria-label="Simulation Tools"></aside>
       </main>
       <section id="bottom" class="bottom">
         <nav class="tabs" id="tabs"></nav>

@@ -37,7 +37,8 @@ export const VISUAL_SETTINGS = {
   baseBoltCircleRatio: 0.78,
   baseBoltRadiusRatio: 0.04,
   baseBoltHeight: 0.008,
-  gripperPalmWidthRatio: 0.92,
+  // Palm half-width 1.17 · 50 mm radius = 58.5 mm = finger travel 52.5 mm + finger thickness 6 mm (was 0.92).
+  gripperPalmWidthRatio: 1.17,
   gripperPalmDepthRatio: 0.45,
   gripperFingerDepthRatio: 0.9,
   gripperFingerPadInsetRatio: 0.12,
@@ -53,8 +54,13 @@ export const VISUAL_SETTINGS = {
   baseBoltAxialRatio: 0.78,
   jointSeamAxialRatio: 0.16,
   jointConnectorCenterRatio: 0.63,
-  gripperPalmHeightRatio: 0.65,
-  gripperPalmAxialRatio: 0.72,
+  // Palm plate 0.13387 · (0.45 · 83 mm) = 5.0 mm thick, centred 0.74096 · 83 mm = 61.5 mm behind the
+  // fingertips: face at 59.0 mm (50 mm sphere radius + 5 mm palm clearance + 4 mm so the fingertips pass
+  // below the equator), back at 64.0 mm, 6 mm clear of the J5 housing at 70 mm. That 6 mm gap is the same
+  // in every pose, and the continuous collision check needs it: at 2 mm, joint moves subdivided ~6× more.
+  // Previously 0.65 / 0.72 with a 70 mm gripper length (face at 40.2 mm).
+  gripperPalmHeightRatio: 0.13387,
+  gripperPalmAxialRatio: 0.74096,
   gripperPadAxialOffsetRatio: 0.12,
   visualTcpMarkerRadiusRatio: 0.2,
   paintRoughness: 0.3,

@@ -108,17 +108,22 @@ export function rpyToRotation(rpy: RPY): Mat3 {
   ];
 }
 
-/** Inverse of rpyToRotation. At gimbal lock (|pitch| = 90°) yaw is set to 0. */
+/**
+ * Inverse of rpyToRotation (fixed-axis X-Y-Z / ZYX Euler angles as presented in Craig, Introduction to Robotics, spatial-descriptions chapter).
+ * yaw = atan2(r10, r00); then, from Rz(−yaw)·R = Ry(pitch)·Rx(roll),
+ *   pitch = atan2(−r20, cos(yaw)·r00 + sin(yaw)·r10),
+ *   roll  = atan2(sin(yaw)·r02 − cos(yaw)·r12, cos(yaw)·r11 − sin(yaw)·r01).
+ * Pitch uses atan2 (not asin), and roll is taken relative to the computed yaw, so R is reproduced to
+ * round-off at every pitch, including near ±90°. At exact gimbal lock (r00 = r10 = 0) yaw = 0.
+ */
 export function rotationToRPY(R: Mat3): RPY {
-  const r20 = Math.max(-1, Math.min(1, R[2][0]));
-  if (Math.abs(r20) < 1 - 1e-9) {
-    return {
-      roll: Math.atan2(R[2][1], R[2][2]),
-      pitch: -Math.asin(r20),
-      yaw: Math.atan2(R[1][0], R[0][0]),
-    };
-  }
-  return { roll: Math.atan2(-R[1][2], R[1][1]), pitch: r20 < 0 ? Math.PI / 2 : -Math.PI / 2, yaw: 0 };
+  const yaw = R[1][0] === 0 && R[0][0] === 0 ? 0 : Math.atan2(R[1][0], R[0][0]);
+  const cy = Math.cos(yaw), sy = Math.sin(yaw);
+  return {
+    roll: Math.atan2(sy * R[0][2] - cy * R[1][2], cy * R[1][1] - sy * R[0][1]),
+    pitch: Math.atan2(-R[2][0], cy * R[0][0] + sy * R[1][0]),
+    yaw,
+  };
 }
 
 export function poseToMatrix(p: Vec3, rpy: RPY): Mat4 {
@@ -149,25 +154,31 @@ export function invertRigid(T: Mat4): Mat4 {
   ];
 }
 
-/** Rotation vector (axis · angle, angle in [0, π]) of a rotation matrix. */
+/**
+ * Rotation vector (axis · angle, angle in [0, π]) of a rotation matrix (log map of SO(3)).
+ * The angle is always atan2(sin θ, cos θ) with sin θ = ‖vee(R − Rᵀ)‖/2, which is accurate over [0, π].
+ * Near θ = π the skew part vanishes, so the axis comes from the symmetric part
+ * (R + Rᵀ)/2 = cos θ·I + (1 − cos θ)·n nᵀ, with its sign taken from the skew part when that is nonzero.
+ */
 export function rotationVectorFromMatrix(R: Mat3): Vec3 {
   const s: Vec3 = [(R[2][1] - R[1][2]) / 2, (R[0][2] - R[2][0]) / 2, (R[1][0] - R[0][1]) / 2];
   const sinT = norm3(s);
   const cosT = (R[0][0] + R[1][1] + R[2][2] - 1) / 2;
-  if (sinT < 1e-7 && cosT > 0) return s; // θ ≈ 0
-  if (sinT < 1e-6 && cosT < 0) {
-    // θ ≈ π : axis from the symmetric part, R = 2nnᵀ − I
-    const d = [R[0][0], R[1][1], R[2][2]];
-    const k = d.indexOf(Math.max(...d));
-    const nk = Math.sqrt(Math.max(0, (R[k][k] + 1) / 2));
-    const n: Vec3 = [0, 0, 0];
-    n[k] = nk;
-    for (let i = 0; i < 3; i++) if (i !== k) n[i] = (R[i][k] + R[k][i]) / (4 * nk);
-    const len = norm3(n) || 1;
-    return scale3(n, Math.PI / len);
-  }
   const theta = Math.atan2(sinT, cosT);
-  return scale3(s, theta / sinT);
+  if (cosT >= 0 || sinT > 1e-3) {
+    // sin θ/θ is well conditioned here (θ ≤ π/2, or sin θ > 1e-3).
+    return sinT === 0 ? [0, 0, 0] : scale3(s, theta / sinT);
+  }
+  const d = [R[0][0], R[1][1], R[2][2]];
+  const k = d.indexOf(Math.max(...d));
+  const oneMinusCos = 1 - cosT;
+  const nk = Math.sqrt(Math.max(0, (R[k][k] - cosT) / oneMinusCos));
+  const n: Vec3 = [0, 0, 0];
+  n[k] = nk;
+  for (let i = 0; i < 3; i++) if (i !== k) n[i] = (R[i][k] + R[k][i]) / (2 * oneMinusCos * nk);
+  const len = norm3(n) || 1;
+  const sign = dot3(n, s) < 0 ? -1 : 1;
+  return scale3(n, (sign * theta) / len);
 }
 
 /** Orientation error as a rotation vector in the world frame: Rtarget = exp(e^) · Rcurrent. */
@@ -175,7 +186,7 @@ export function rotationError(Rtarget: Mat3, Rcurrent: Mat3): Vec3 {
   return rotationVectorFromMatrix(mul3(Rtarget, transpose3(Rcurrent)));
 }
 
-/** Wrap an angle to (−π, π]. */
+/** Wrap an angle to [−π, π) (π maps to −π). */
 export function wrapPi(a: number): number {
   const t = ((a + Math.PI) % (2 * Math.PI) + 2 * Math.PI) % (2 * Math.PI);
   return t - Math.PI;

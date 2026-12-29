@@ -28,8 +28,7 @@ export class TrajectoryPlanner {
   ) {}
 
   get totalDuration(): number {
-    if (this.easing !== 'profiled') return Math.max(0, this.waypoints.length - 1) * this.segmentDuration;
-    return this.waypoints.slice(0, -1).reduce((total, _, index) => total + this.profiledSegmentDuration(index), 0);
+    return this.waypoints.slice(0, -1).reduce((total, _, index) => total + this.getSegmentDuration(index), 0);
   }
   isFinished(): boolean { return this.state === 'finished'; }
   get progress(): number { return this.totalDuration > 0 ? Math.min(1, this.time / this.totalDuration) : 0; }
@@ -79,9 +78,31 @@ export class TrajectoryPlanner {
     return Math.max(this.segmentDuration, this.profiledSegment(index).duration);
   }
 
+  private smoothSegmentDuration(index: number): number {
+    let duration = this.segmentDuration;
+    if (!this.motion) return duration;
+    const { dynamics, speed } = this.motion();
+    const from = this.waypoints[index].q, to = this.waypoints[index + 1].q;
+    for (let joint = 0; joint < from.length; joint++) {
+      const distance = Math.abs(to[joint] - from[joint]);
+      if (distance === 0) continue;
+      duration = Math.max(
+        duration,
+        1.875 * distance / (dynamics.maxVelocity[joint] * speed),
+        Math.sqrt(5.773502691896258 * distance / (dynamics.maxAcceleration[joint] * speed ** 2)),
+      );
+      if (dynamics.maxJerk) {
+        duration = Math.max(duration, Math.cbrt(60 * distance / (dynamics.maxJerk[joint] * speed ** 3)));
+      }
+    }
+    return duration;
+  }
+
   getSegmentDuration(index: number): number {
     if (index < 0 || index >= this.waypoints.length - 1) throw new RangeError('Segment index is out of range.');
-    return this.easing === 'profiled' ? this.profiledSegmentDuration(index) : this.segmentDuration;
+    if (this.easing === 'profiled') return this.profiledSegmentDuration(index);
+    if (this.easing === 'smooth') return this.smoothSegmentDuration(index);
+    return this.motion ? this.profiledSegmentDuration(index) : this.segmentDuration;
   }
 
   /** Joint position, velocity and acceleration at time t, with endpoints clamped. */
@@ -95,17 +116,17 @@ export class TrajectoryPlanner {
     };
     const T = this.totalDuration;
     const tt = Math.min(T, Math.max(0, t));
-    let seg = 0, segmentStart = 0, segmentDuration = this.segmentDuration;
-    if (this.easing === 'profiled') {
-      while (seg < n - 2) {
-        segmentDuration = this.profiledSegmentDuration(seg);
-        if (tt <= segmentStart + segmentDuration) break;
-        segmentStart += segmentDuration;
-        seg++;
-      }
-      segmentDuration = this.profiledSegmentDuration(seg);
+    let seg = 0, segmentStart = 0;
+    while (seg < n - 2) {
+      const duration = this.getSegmentDuration(seg);
+      if (tt <= segmentStart + duration) break;
+      segmentStart += duration;
+      seg++;
+    }
+    const segmentDuration = this.getSegmentDuration(seg);
+    const localTime = Math.min(segmentDuration, Math.max(0, tt - segmentStart));
+    if (this.easing === 'profiled' || (this.easing === 'linear' && this.motion)) {
       const profile = this.profiledSegment(seg);
-      const localTime = Math.min(segmentDuration, Math.max(0, tt - segmentStart));
       const timeScale = profile.duration > 0 ? profile.duration / segmentDuration : 0;
       const sample = profile.sample(localTime * timeScale);
       return {
@@ -114,10 +135,7 @@ export class TrajectoryPlanner {
         qdd: sample.qdd.map((value) => value * timeScale * timeScale),
       };
     }
-
-    seg = Math.min(n - 2, Math.floor(tt / this.segmentDuration));
-    segmentStart = seg * this.segmentDuration;
-    const u = (tt - segmentStart) / this.segmentDuration;
+    const u = segmentDuration > 0 ? localTime / segmentDuration : 1;
     const s = ease(u, this.easing);
     const sd = this.easing === 'linear' ? 1 : 30 * u * u * (1 - u) * (1 - u);
     const sdd = this.easing === 'linear' ? 0 : 60 * u * (1 - u) * (1 - 2 * u);
@@ -125,11 +143,10 @@ export class TrajectoryPlanner {
     const delta = a.map((value, i) => b[i] - value);
     return {
       q: clampAngles(a.map((value, i) => value + delta[i] * s), this.limits()),
-      qd: delta.map((value) => value * sd / this.segmentDuration),
-      qdd: delta.map((value) => value * sdd / (this.segmentDuration * this.segmentDuration)),
+      qd: delta.map((value) => value * sd / segmentDuration),
+      qdd: delta.map((value) => value * sdd / (segmentDuration * segmentDuration)),
     };
   }
-
   /** Pure sampling of the joint vector at time t (clamped to limits). */
   sampleAt(t: number): number[] | null {
     return this.sampleKinematicsAt(t)?.q ?? null;

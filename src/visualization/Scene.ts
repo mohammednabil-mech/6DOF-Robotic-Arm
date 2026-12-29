@@ -34,7 +34,8 @@ export class SceneView {
     this.renderer = new THREE.WebGLRenderer({ antialias: true });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three r187 removed PCFSoftShadowMap and substitutes PCFShadowMap (with a console warning); request it directly.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.domElement.className = 'viewport-canvas';
     container.prepend(this.renderer.domElement);

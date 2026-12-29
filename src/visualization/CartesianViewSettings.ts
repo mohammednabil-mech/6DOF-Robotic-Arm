@@ -1,0 +1,17 @@
+export const CARTESIAN_VIEW_SETTINGS = {
+  idealPathSamplesPerPlanSample: 4,
+  minimumIdealPathSamples: 64,
+  samplePointRadius: 0.003,
+  failureMarkerRadius: 0.012,
+  orientationTriadLength: 0.06,
+  samplePointSegments: 8,
+  healthyColor: '#22c55e',
+  singularColor: '#ef4444',
+  idealPathColor: '#38bdf8',
+  comparisonPathColor: '#a78bfa',
+  failureColor: '#ef4444',
+  samplePointColor: '#e2e8f0',
+  pathOpacity: 0.9,
+  comparisonDashSize: 0.015,
+  comparisonGapSize: 0.01,
+} as const;

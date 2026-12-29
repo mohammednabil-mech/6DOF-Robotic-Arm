@@ -4,14 +4,18 @@ import { CoordinateFrames } from './CoordinateFrames';
 import { VISUAL_SETTINGS } from './VisualSettings';
 
 /**
- * Procedural 3D robot built DIRECTLY from the DH table, so the visual geometry can never disagree
- * with the kinematics. Per joint i (parent = frame i−1):
+ * Procedural joint frames and link placement follow the DH table; visual mesh dimensions are
+ * illustrative and are not constrained by FK. Per joint i (parent = frame i−1):
  *
- *   rot_i  (Rz θ_i)  →  dNode (Tz d_i)  →  aNode (Tx a_i)  →  frame_i (Rx α_i)
+ *   rot_i (Rz θ_i) → dNode (Tz d_i) → aNode (Tx a_i) → frame_i (Rx α_i)
  *
- * which composes to A_i = Rz(θ)·Tz(d)·Tx(a)·Rx(α). Link/joint meshes are children of these nodes.
- * To use an imported CAD model later, replace the meshes added in `build()` and attach them to
- * `frames[i]` (the exposed DH frame groups) — no kinematic code needs to change.
+ * This composes to A_i = Rz(θ)·Tz(d)·Tx(a)·Rx(α). `frames[i]` exposes each DH frame. Frame 6
+ * is the simulator's primary TCP. The gripper is attached to the final dNode, before Tx(a6) and
+ * Rx(α6). In the default configuration a6 = 0 and α6 = 0, so the gripper origin and TCP marker
+ * coincide with Frame 6. If a6 is nonzero, Frame 6 is translated from the gripper origin by Tx(a6).
+ * If α6 is nonzero, the origins remain co-located but Frame 6 is twisted relative to the gripper.
+ * The gripper remains parented to dNode in both cases; this preserves existing editable-DH behavior.
+ * Visual mesh dimensions are not a mechanical CAD representation.
  */
 export class RobotModel {
   readonly root = new THREE.Group();
@@ -520,6 +524,7 @@ export class RobotModel {
           linkMaterial,
         );
         endCap.position.x = row.a;
+        endCap.name = `a link end cap ${i + 1}`;
         endCap.castShadow = endCap.receiveShadow = true;
         dNode.add(endCap);
         this.registerMesh(endCap, i);

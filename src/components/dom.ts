@@ -47,6 +47,41 @@ export function rafThrottle(fn: () => void): () => void {
   };
 }
 
+let collapsibleCount = 0;
+
+/**
+ * Wrap a component card in a collapsible panel. The panel header replaces the card's own leading
+ * <h3> (same subject), keeping that heading's help bubbles; the toggle is a real button with
+ * aria-expanded, and `startCollapsed` is honoured on first render.
+ */
+export function collapsiblePanel(title: string, content: HTMLElement, startCollapsed = false): HTMLElement {
+  const bodyId = `collapsible-body-${++collapsibleCount}`;
+  const indicator = h('span', { class: 'toggle-indicator', 'aria-hidden': 'true' });
+  const toggle = h('button', { type: 'button', class: 'collapsible-toggle', 'aria-controls': bodyId }, title);
+  const header = h('div', { class: 'collapsible-header' }, toggle);
+  const heading = content.firstElementChild;
+  if (heading instanceof HTMLHeadingElement && heading.tagName === 'H3') {
+    header.append(...heading.querySelectorAll('.tip'));
+    heading.remove();
+  }
+  header.append(indicator);
+  const body = h('div', { class: 'collapsible-body', id: bodyId }, content);
+  const wrapper = h('section', { class: 'collapsible-panel' }, header, body);
+  const apply = (collapsed: boolean) => {
+    body.hidden = collapsed;
+    wrapper.classList.toggle('collapsed', collapsed);
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    indicator.textContent = collapsed ? '▸' : '▾';
+  };
+  apply(startCollapsed);
+  toggle.addEventListener('click', () => apply(!body.hidden));
+  // The rest of the header (not its help bubbles) is a larger click target for the same toggle.
+  header.addEventListener('click', (event) => {
+    if (event.target === header || event.target === indicator) toggle.click();
+  });
+  return wrapper;
+}
+
 export function numberField(opts: { value: number; min?: number; max?: number; step?: number | string; cls?: string; title?: string }): HTMLInputElement {
   return h('input', {
     type: 'number', class: opts.cls ?? 'num', value: opts.value, min: opts.min, max: opts.max,

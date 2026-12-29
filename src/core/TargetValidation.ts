@@ -1,4 +1,6 @@
 import { getObstacles, CollisionObstacle } from './Collision';
+import { environmentBodies } from '../collision/CollisionChecker';
+import { shapeDistance } from '../collision/Gjk';
 import { RobotConfig, tableCenter } from './RobotConfig';
 import { TARGET_SETTINGS } from './TargetSettings';
 import { UnitSettings } from './Units';
@@ -37,13 +39,6 @@ const lengthLabel = (metres: number, units?: UnitSettings): string => {
   return `${value.toFixed(decimals)} ${label}`;
 };
 
-const pointAabbDistance = (p: Vec3, obstacle: Extract<CollisionObstacle, { type: 'aabb' }>): number => {
-  const dx = Math.max(obstacle.min[0] - p[0], 0, p[0] - obstacle.max[0]);
-  const dy = Math.max(obstacle.min[1] - p[1], 0, p[1] - obstacle.max[1]);
-  const dz = Math.max(obstacle.min[2] - p[2], 0, p[2] - obstacle.max[2]);
-  return Math.hypot(dx, dy, dz);
-};
-
 function hasWorkspaceSampleWithin(workspace: WorkspaceSamples, p: Vec3, distance: number): boolean {
   for (let i = 0; i < workspace.count; i++) {
     const dx = workspace.points[3 * i] - p[0];
@@ -56,13 +51,14 @@ function hasWorkspaceSampleWithin(workspace: WorkspaceSamples, p: Vec3, distance
 
 function checkObstacles(p: Vec3, radius: number, obstacles: readonly CollisionObstacle[], units?: UnitSettings): string[] {
   const reasons: string[] = [];
-  for (const obstacle of obstacles) {
-    if (obstacle.type === 'aabb') {
-      if (pointAabbDistance(p, obstacle) < radius - 1e-9) {
-        reasons.push(`${obstacle.name} collision: the ball must clear the obstacle by its radius (${lengthLabel(radius, units)}).`);
+  const ball = { kind: 'sphere' as const, center: p, radius };
+  for (const obstacle of environmentBodies(obstacles)) {
+    if (!obstacle.shape) {
+      if (p[2] - radius < obstacle.planeZ! - 1e-9) {
+        reasons.push(`Floor collision: the ball bottom must stay at or above ${lengthLabel(obstacle.planeZ!, units)}.`);
       }
-    } else if (p[2] - radius < obstacle.z - 1e-9) {
-      reasons.push(`Floor collision: the ball bottom must stay at or above ${lengthLabel(obstacle.z, units)}.`);
+    } else if (shapeDistance(ball, obstacle.shape).distance < -1e-9) {
+      reasons.push(`${obstacle.name} collision: the ball must clear the obstacle (radius ${lengthLabel(radius, units)}).`);
     }
   }
   return reasons;
@@ -103,7 +99,11 @@ export function validateTargetPosition(
     reasons.push(`Reach limit violated: the ball surface is ${lengthLabel(surfaceDistance, units)} from the base; maximum is ${lengthLabel(reach, units)}.`);
   }
 
-  reasons.push(...checkObstacles(p, radius, getObstacles(config), units));
+  // The Target Ball is a goal marker, not a robot part. The collection bin (added after the target
+  // presets) overlaps the existing "Left pick zone" preset, so the marker is validated against the
+  // table, legs, rails, floor and fixture objects only. Robot motion is always checked against the bin.
+  const markerObstacles = getObstacles(config).filter((obstacle) => !obstacle.name.startsWith('collection bin '));
+  reasons.push(...checkObstacles(p, radius, markerObstacles, units));
   const baseHeight = config.visual.baseHeight;
   const baseRadius = config.visual.baseRadius + radius;
   const verticalOverlap = p[2] - radius < baseHeight && p[2] + radius > 0;

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { RobotConfig, tableCenter } from '../core/RobotConfig';
+import { RobotConfig, WorkObject, tableCenter } from '../core/RobotConfig';
+import { Vec3 } from '../kinematics/Transformation';
 import { ENVIRONMENT_SETTINGS } from '../core/EnvironmentSettings';
 import { VISUAL_SETTINGS } from './VisualSettings';
 
@@ -9,19 +10,54 @@ export class EnvironmentModel {
   private table = new THREE.Group();
   private floor!: THREE.Mesh;
   private config: RobotConfig;
+  private workObjects: RobotConfig['environment']['objects'];
+  private workObjectMeshes = new Map<string, THREE.Mesh>();
+  private selectedWorkObjectId: string | null = null;
 
-  constructor(config: RobotConfig) {
+  constructor(config: RobotConfig, workObjects: RobotConfig['environment']['objects'] = config.environment.objects) {
     this.config = config;
+    this.workObjects = workObjects;
     this.build();
   }
 
-  rebuild(config: RobotConfig): void {
+  rebuild(config: RobotConfig, workObjects: RobotConfig['environment']['objects'] = this.workObjects): void {
     this.clear();
     this.config = config;
+    this.workObjects = workObjects;
     this.build();
   }
 
   setTableVisible(visible: boolean): void { this.table.visible = visible; }
+
+  syncWorkObjects(objects: readonly (WorkObject & { orientation?: { roll: number; pitch: number; yaw: number } })[], attachedObjectId: string | null, attachedPosition: Vec3 | null): void {
+    for (const object of objects) {
+      const mesh = this.workObjectMeshes.get(object.id);
+      if (mesh) {
+        mesh.position.set(...(object.id === attachedObjectId && attachedPosition ? attachedPosition : object.position));
+        if (object.shape === 'box') {
+          const geometry = mesh.geometry as THREE.BoxGeometry;
+          const { width, height, depth } = geometry.parameters;
+          mesh.scale.set(object.size[0] / width, object.size[1] / height, object.size[2] / depth);
+        } else if (object.shape === 'sphere') {
+          mesh.scale.set(...object.size);
+        } else {
+          mesh.scale.set(object.size[0], object.size[2], object.size[1]);
+        }
+        if (object.orientation && object.shape === 'box') {
+          mesh.rotation.set(object.orientation.roll, object.orientation.pitch, object.orientation.yaw, 'ZYX');
+        }
+      }
+    }
+  }
+
+  setSelectedWorkObject(id: string | null): void {
+    this.selectedWorkObjectId = id;
+    for (const [objectId, mesh] of this.workObjectMeshes) {
+      const material = mesh.material as THREE.MeshStandardMaterial;
+      material.emissive.set(objectId === id ? material.color : 0x000000);
+      material.emissiveIntensity = objectId === id ? 0.22 : 0;
+    }
+  }
 
   dispose(): void { this.clear(); }
 
@@ -34,6 +70,7 @@ export class EnvironmentModel {
     });
     this.root.clear();
     this.table.clear();
+    this.workObjectMeshes.clear();
   }
 
   private box(parent: THREE.Object3D, size: [number, number, number], position: [number, number, number], material: THREE.Material): THREE.Mesh {
@@ -176,6 +213,7 @@ export class EnvironmentModel {
     this.table.add(grid);
 
     this.buildWorkObjects();
+    this.buildCollectionBin();
 
     const reach = this.config.dh.reduce((sum, row) => sum + Math.hypot(row.a, row.d), 0);
     const floorSize = Math.max(table.depth, table.width) + 2 * reach;
@@ -188,7 +226,7 @@ export class EnvironmentModel {
   }
 
   private buildWorkObjects(): void {
-    for (const object of this.config.environment.objects) {
+    for (const object of this.workObjects) {
       const [sizeX, sizeY, sizeZ] = object.size;
       const geometry = object.shape === 'box'
         ? new THREE.BoxGeometry(sizeX, sizeY, sizeZ)
@@ -215,6 +253,21 @@ export class EnvironmentModel {
       }
       mesh.castShadow = mesh.receiveShadow = true;
       this.table.add(mesh);
+      this.workObjectMeshes.set(object.id, mesh);
     }
+    this.setSelectedWorkObject(this.selectedWorkObjectId);
+  }
+
+  private buildCollectionBin(): void {
+    const { bin } = this.config.environment;
+    const [x, y, tabletopZ] = bin.position;
+    const material = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.72, metalness: 0.12 });
+    const bottomTop = tabletopZ + bin.bottomThickness;
+    this.box(this.table, [bin.width, bin.depth, bin.bottomThickness], [x, y, tabletopZ + bin.bottomThickness / 2], material).name = 'collection bin bottom';
+    const wallHeight = bin.wallHeight;
+    this.box(this.table, [bin.width, bin.wallThickness, wallHeight], [x, y - bin.depth / 2 + bin.wallThickness / 2, bottomTop + wallHeight / 2], material).name = 'collection bin front wall';
+    this.box(this.table, [bin.width, bin.wallThickness, wallHeight], [x, y + bin.depth / 2 - bin.wallThickness / 2, bottomTop + wallHeight / 2], material).name = 'collection bin back wall';
+    this.box(this.table, [bin.wallThickness, bin.depth - 2 * bin.wallThickness, wallHeight], [x - bin.width / 2 + bin.wallThickness / 2, y, bottomTop + wallHeight / 2], material).name = 'collection bin left wall';
+    this.box(this.table, [bin.wallThickness, bin.depth - 2 * bin.wallThickness, wallHeight], [x + bin.width / 2 - bin.wallThickness / 2, y, bottomTop + wallHeight / 2], material).name = 'collection bin right wall';
   }
 }

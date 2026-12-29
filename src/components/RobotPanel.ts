@@ -37,14 +37,15 @@ export class RobotPanel {
         h('i', {}, 'R'), h('sub', {}, 'x'), h('span', {}, '(φ), '),
         h('span', {}, 'where φ = roll, θ = pitch, and ψ = yaw. Target pose: '),
         h('sup', {}, '0'), h('span', {}, 'T'), h('sub', {}, 'TCP'), h('span', {}, '.')),
-      h('li', {}, 'Link masses, dynamics, and self-collision are not modelled; table collision checking uses an approximate capsule model.'));
+      h('li', {}, 'Link masses and dynamics are not modelled: motion is kinematic, limited by configured joint velocity and acceleration values (simulation assumptions, not actuator data). Collision checking (self, workcell, objects, held object) uses convex shapes that enclose the rendered parts; adjacent links and the wrist-centre pair are excluded with stated reasons.'),
+      h('li', {}, 'With the current link geometry the upper arm (J2 link) touches the J1 column end cap from q2 ≈ +4.5° (independent of q3), although the configured q2 limit is +110°. The collision checker enforces this contact; the geometry is unchanged pending a design decision.'));
 
     this.element = h('section', { class: 'card' },
       h('h3', {}, 'Robot'),
       h('div', { class: 'kv small' },
         h('span', { class: 'k' }, 'Model'), h('span', { class: 'v' }, sim.config.name),
         h('span', { class: 'k' }, 'DOF'), h('span', { class: 'v' }, '6 revolute'),
-        h('span', { class: 'k' }, 'Units'), h('span', { class: 'v' }, 'm · deg (UI) · rad (internal)'),
+        h('span', { class: 'k' }, 'Units'), h('span', { class: 'v' }, 'SI internally (m, rad); display mm or m, degrees'),
         h('span', { class: 'k' }, 'Reach bound'), this.reach),
       h('details', { class: 'details' }, h('summary', {}, 'Assumptions & dimensions'),
         assumptions));

@@ -3,6 +3,61 @@ import { Simulation } from '../src/core/Simulation';
 import { toRad } from '../src/kinematics/Transformation';
 
 describe('realistic simulation motion', () => {
+  it('does not emit motion telemetry while idle', () => {
+    const sim = new Simulation();
+    sim.setCollisionMode('off');
+    const samples: unknown[] = [];
+    const motionUpdates: unknown[] = [];
+    sim.on('motionSample', (sample) => samples.push(sample));
+    sim.on('motion', (motion) => motionUpdates.push(motion));
+
+    for (let step = 0; step < 120; step++) sim.tick(1 / 60);
+
+    expect(samples).toHaveLength(0);
+    expect(motionUpdates).toHaveLength(0);
+  });
+
+  it('limits active motion telemetry and UI updates to 10 Hz', () => {
+    const sim = new Simulation();
+    sim.setMotionMode('instant');
+    const target = sim.q.map((angle, joint) => angle + (joint === 0 ? 0.5 : 0));
+    sim.glideTo(target, 2);
+    const samples: Array<{ time: number }> = [];
+    let motionUpdates = 0;
+    sim.on('motionSample', (sample) => samples.push(sample));
+    sim.on('motion', () => { motionUpdates++; });
+
+    for (let step = 0; step < 100; step++) sim.tick(0.01);
+
+    expect(samples.length).toBeGreaterThanOrEqual(9);
+    expect(samples.length).toBeLessThanOrEqual(10);
+    expect(motionUpdates).toBeLessThanOrEqual(10);
+    for (let index = 1; index < samples.length; index++) {
+      expect(samples[index].time - samples[index - 1].time).toBeGreaterThanOrEqual(0.1 - 1e-9);
+    }
+  });
+
+  it('emits final telemetry after motion completes with the settled state', () => {
+    const sim = new Simulation();
+    sim.setMotionMode('instant');
+    const target = sim.q.map((angle, joint) => angle + (joint === 0 ? 0.4 : 0));
+    const samples: Array<{ q: number[]; qd: number[]; qdd: number[] }> = [];
+    const motionStates: Array<{ commanded: number[]; velocity: number[] }> = [];
+    sim.on('motionSample', (sample) => samples.push(sample));
+    sim.on('motion', (motion) => motionStates.push(motion));
+    sim.glideTo(target, 0.25);
+
+    for (let step = 0; step < 40 && sim.status.label !== 'Ready'; step++) sim.tick(0.05);
+
+    expect(sim.status.label).toBe('Ready');
+    expect(samples.length).toBeGreaterThan(0);
+    expect(samples[samples.length - 1].q).toEqual(target);
+    expect(samples[samples.length - 1].qd).toEqual(target.map(() => 0));
+    expect(samples[samples.length - 1].qdd).toEqual(target.map(() => 0));
+    expect(motionStates[motionStates.length - 1].commanded).toEqual(target);
+    expect(motionStates[motionStates.length - 1].velocity).toEqual(target.map(() => 0));
+  });
+
   it('queues slider commands and follows them within configured limits', () => {
     const sim = new Simulation();
     const start = sim.q[0];

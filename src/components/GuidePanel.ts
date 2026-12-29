@@ -1,4 +1,4 @@
-import { collides, collisionBodies, getObstacles } from '../core/Collision';
+// Collision checks go through Simulation.checkCollisionAt (live world: fixtures, objects, payload).
 import { Simulation } from '../core/Simulation';
 import { Units } from '../core/Units';
 import { analyticIK, approachToRotation, AnalyticIKResult, ApproachKind, hasSphericalWristElbowStructure } from '../kinematics/AnalyticIK';
@@ -140,10 +140,9 @@ export class GuidePanel {
       this.direct.replaceChildren();
       return;
     }
-    const obstacles = getObstacles(this.sim.config);
     this.direct.replaceChildren(...result.solutions.map((solution, index) => {
       const jointViolations = violations(solution.q, this.sim.config.limits);
-      const collision = collides(collisionBodies(this.sim.config, solution.q), obstacles);
+      const collision = this.sim.checkCollisionAt(solution.q);
       const angles = solution.q.map((angle, i) => `${JOINT_LABELS[i]} ${fmt(toDeg(angle), 1)}°`).join(' · ');
       const canApply = solution.withinLimits && jointViolations.length === 0 && !collision.colliding;
       return h('article', { class: `sol${index === 0 ? ' best' : ''}` },

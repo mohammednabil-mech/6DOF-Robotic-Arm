@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDefaultConfig } from '../src/core/RobotConfig';
 import { planMove, stepServo, validateMotionDynamics } from '../src/trajectory/MotionProfile';
+import { TrajectoryPlanner } from '../src/trajectory/TrajectoryPlanner';
 
 const dynamics = createDefaultConfig().dynamics;
 
@@ -58,6 +59,47 @@ describe('synchronized motion profiles', () => {
   });
 });
 
+describe('joint trajectory timing respects configured limits', () => {
+  const config = createDefaultConfig();
+  const makePlanner = (easing: 'smooth' | 'linear' | 'profiled'): TrajectoryPlanner => {
+    const planner = new TrajectoryPlanner(() => config.limits, () => ({ dynamics: config.dynamics, speed: 1 }));
+    planner.easing = easing;
+    planner.segmentDuration = 0.1;
+    planner.addWaypoint([0, 0, 0, 0, 0, 0]);
+    planner.addWaypoint([1, -0.6, 0.4, -0.25, 0.15, 0.8]);
+    return planner;
+  };
+
+  for (const easing of ['smooth', 'linear', 'profiled'] as const) {
+    it(`${easing} interpolation stretches duration to meet joint velocity and acceleration bounds`, () => {
+      const planner = makePlanner(easing);
+      const duration = planner.getSegmentDuration(0);
+      expect(duration).toBeGreaterThan(0.1);
+      let previous = planner.sampleKinematicsAt(0)!;
+      const steps = 1000;
+      for (let index = 1; index <= steps; index++) {
+        const sample = planner.sampleKinematicsAt(duration * index / steps)!;
+        sample.qd.forEach((value, joint) =>
+          expect(Math.abs(value)).toBeLessThanOrEqual(config.dynamics.maxVelocity[joint] + 1e-8));
+        sample.qdd.forEach((value, joint) =>
+          expect(Math.abs(value)).toBeLessThanOrEqual(config.dynamics.maxAcceleration[joint] + 1e-8));
+        previous = sample;
+      }
+      expect(previous.q).toEqual([1, -0.6, 0.4, -0.25, 0.15, 0.8]);
+      expect(previous.qd.every((value) => Math.abs(value) < 1e-12)).toBe(true);
+    });
+  }
+
+  it('linear timing keeps every sample on the straight joint-space segment', () => {
+    const planner = makePlanner('linear');
+    const duration = planner.getSegmentDuration(0);
+    for (let index = 1; index < 20; index++) {
+      const q = planner.sampleAt(duration * index / 20)!;
+      expect(q[1] / -0.6).toBeCloseTo(q[0], 8);
+      expect(q[2] / 0.4).toBeCloseTo(q[0], 8);
+    }
+  });
+});
 describe('acceleration-limited servo follower', () => {
   it('respects velocity and acceleration limits and converges to the command', () => {
     const dt = 1 / 240;

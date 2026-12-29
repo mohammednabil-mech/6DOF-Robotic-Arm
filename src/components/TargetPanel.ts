@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { CollisionObstacle, collides, collisionBodies, getObstacles } from '../core/Collision';
+import { CollisionObstacle, getObstacles } from '../core/Collision';
 import { filterIKCollisions, Simulation } from '../core/Simulation';
 import { TARGET_SETTINGS } from '../core/TargetSettings';
 import { TargetValidationResult, computeTargetError, presetPositions, validateTargetPosition } from '../core/TargetValidation';
@@ -33,7 +33,7 @@ export class TargetPanel {
   private validation = h('div', { class: 'field-error' });
   private notes = h('div', { class: 'note' });
   private feedback = h('div', { class: 'target-feedback' });
-  private solveStatus = h('div', { class: 'msg warn' }, 'Not solved for this target.');
+  private solveStatus = h('div', { class: 'msg info' }, 'Press “Solve IK to ball” to move the arm to the target.');
   private results = h('div', { class: 'ik-results' });
   private practiceInput: HTMLInputElement;
   private radius: number;
@@ -257,7 +257,6 @@ export class TargetPanel {
     }
     if (this.presetSolveCache.size === presets.length) return;
 
-    const obstacles = getObstacles(this.sim.config);
     const options = { ...defaultIKOptions(), mode: 'position' as const, randomSeeds: 4 };
     for (const preset of presets) {
       if (this.presetSolveCache.has(preset.id)) continue;
@@ -270,7 +269,7 @@ export class TargetPanel {
       );
       const filtered = filterIKCollisions(
         result,
-        (q) => !collides(collisionBodies(this.sim.config, q), obstacles).colliding,
+        (q) => !this.sim.checkCollisionAt(q).colliding,
       );
       this.presetSolveCache.set(preset.id, filtered.status === 'converged' && filtered.solutions.length > 0);
     }
@@ -405,7 +404,6 @@ export class TargetPanel {
 
   private randomTarget(): void {
     const random = mulberry32(Date.now());
-    const obstacles = this.dragObstacleMap;
     const options = {
       ...defaultIKOptions(),
       mode: 'position' as const,
@@ -424,7 +422,7 @@ export class TargetPanel {
         extraSeeds: [q, this.sim.q],
       });
       const freeSolutions = result.solutions.filter((solution) =>
-        !collides(collisionBodies(this.sim.config, solution.q), obstacles).colliding);
+        !this.sim.checkCollisionAt(solution.q).colliding);
       if (result.status !== 'converged' || !freeSolutions.length) continue;
       const accepted: IKResult = { ...result, solutions: freeSolutions, best: freeSolutions[0] };
       this.writePosition(position, true);

@@ -1,7 +1,9 @@
 import { DHRow } from '../kinematics/DHParameters';
 import { JointLimit } from '../kinematics/Limits';
 import { Vec3, toRad } from '../kinematics/Transformation';
+import { DEFAULT_SINGULARITY_SETTINGS, SingularitySettings } from '../kinematics/SingularitySettings';
 import { ENVIRONMENT_SETTINGS } from './EnvironmentSettings';
+import { CartesianMotionSettings, DEFAULT_CARTESIAN_SETTINGS } from '../trajectory/CartesianSettings';
 
 /** Visual-only parameters. They never influence kinematics (DH is the single source of truth). */
 export interface VisualConfig {
@@ -47,6 +49,8 @@ export interface EnvironmentConfig {
   };
   mount: { backInset: number; lateral: number };
   objects: WorkObject[];
+  /** Fixed open-top collection bin, expressed in the robot frame. Position Z is the tabletop. */
+  bin: { width: number; depth: number; wallHeight: number; wallThickness: number; bottomThickness: number; position: Vec3 };
 }
 
 /** Object sizes are full XYZ extents in metres; cylinders need equal X/Y and spheres equal XYZ. */
@@ -78,6 +82,8 @@ export interface RobotConfig {
   homeAngles: number[];
   visual: VisualConfig;
   dynamics: MotionDynamics;
+  singularity: SingularitySettings;
+  cartesian: CartesianMotionSettings;
   speedOverride: number;
   environment: EnvironmentConfig;
   target: TargetConfig;
@@ -117,6 +123,19 @@ export function validateEnvironmentConfig(environment: EnvironmentConfig, baseRa
     return `Robot base plate must stay fully on the tabletop; lateral offset must be within ±${(table.width / 2 - basePlateHalfSize).toFixed(3)} m.`;
   }
   if (!Array.isArray(objects)) return 'Environment objects must be an array.';
+  const bin = environment.bin;
+  if (!bin || ![bin.width, bin.depth, bin.wallHeight, bin.wallThickness, bin.bottomThickness].every((value) => Number.isFinite(value) && value > 0) ||
+      !Array.isArray(bin.position) || bin.position.length !== 3 || !bin.position.every(Number.isFinite) ||
+      2 * bin.wallThickness >= Math.min(bin.width, bin.depth)) {
+    return 'Collection bin dimensions and position must be finite, positive, and define a usable interior.';
+  }
+  const [binX, binY] = bin.position;
+  const tableX = table.depth / 2 - mount.backInset;
+  const tableY = mount.lateral === 0 ? 0 : -mount.lateral;
+  if (binX - bin.width / 2 < tableX - table.depth / 2 || binX + bin.width / 2 > tableX + table.depth / 2 ||
+      binY - bin.depth / 2 < tableY - table.width / 2 || binY + bin.depth / 2 > tableY + table.width / 2) {
+    return 'Collection bin footprint must fit inside the tabletop.';
+  }
   const ids = new Set<string>();
   for (const object of objects) {
     if (!object.id.trim() || ids.has(object.id)) return 'Environment object IDs must be nonempty and unique.';
@@ -152,8 +171,10 @@ export const ROBOT_ASSUMPTIONS: string[] = [
   'World frame = base frame (z up, x forward). The visual model is built from the DH table itself, so geometry and kinematics cannot drift apart.',
   'Default zero pose (q = 0): upper arm vertical, forearm and tool point along +x; TCP = (0.67, 0, 0.85) m.',
   'RPY orientation uses fixed world axes: R = Rz(ψ)·Ry(θ)·Rx(φ), where φ is roll, θ is pitch, and ψ is yaw. The target pose is ^0T_TCP.',
-  'Configured joint velocity, acceleration and optional jerk limits shape commanded motion; rigid-body forces and self-collision are not modelled.',
-  'Table collision checking uses an approximate capsule model.',
+  'Configured joint velocity, acceleration and optional jerk limits shape commanded motion; rigid-body forces are not modelled. Self-collision is checked on the rendered convex geometry.',
+  'Collision checking uses convex envelopes of the rendered geometry (GJK distances, conservative-advancement sweeps) with a 1 mm safety margin.',
+  'Joint limits and joint velocity/acceleration limits are configurable simulation assumptions for a generic arm, not specifications of a physical robot. No jerk limit is configured by default.',
+  'The simulator is kinematic: masses, inertias, gravity, joint torques, actuator/motor behaviour, contact forces and friction are not modelled, so motions are kinematically (velocity/acceleration) feasible but dynamic feasibility is not checked.',
 ];
 
 export function createDefaultConfig(): RobotConfig {
@@ -185,22 +206,32 @@ export function createDefaultConfig(): RobotConfig {
       metalColor: '#aeb8c6',
       rubberColor: '#111827',
       frameAxisLength: 0.12,
-      gripperCollisionLength: 0.07,
+      // Gripper sized for the largest catalog object (100 mm sphere, MANIPULATION_OBJECT_PRESETS). The
+      // J5 housing (radius 50 mm) starts d6 − 50 mm = 70 mm behind the TCP, so the palm ends at 64 mm:
+      //  - jaw gap 2 · travel = 105 mm = 100 mm + 5 mm lateral clearance (was 80 mm);
+      //  - gripper length 83 mm (was 70 mm) only moves the J6 stub end back so its end cap
+      //    (21.6 mm radius, front at 61.4 mm) ends inside the 5 mm palm plate (VISUAL_SETTINGS ratios);
+      //  - finger length 61.5 mm (was 50 mm) ends at the palm centre, as before.
+      gripperCollisionLength: 0.083,
       gripperCollisionRadius: 0.05,
-      gripperFingerMaxTravel: 0.04,
+      gripperFingerMaxTravel: 0.0525,
       gripperFingerWidth: 0.012,
-      gripperFingerLength: 0.05,
+      gripperFingerLength: 0.0615,
       gripperPadThickness: 0.006,
     },
     dynamics: {
       maxVelocity: [120, 120, 150, 240, 240, 360].map(toRad),
       maxAcceleration: [300, 300, 375, 600, 600, 900].map(toRad),
     },
+    singularity: JSON.parse(JSON.stringify(DEFAULT_SINGULARITY_SETTINGS)) as SingularitySettings,
+    cartesian: { ...DEFAULT_CARTESIAN_SETTINGS },
     speedOverride: 1,
     environment: {
       table: { width: 2.0, depth: 1.3, height: 0.75, topThickness: 0.04, legSize: 0.07, railHeight: 0.08, railInset: 0.05 },
       mount: { backInset: ENVIRONMENT_SETTINGS.defaultBackInset, lateral: 0 },
+      // Fixture objects only. Manipulable objects come from MANIPULATION_OBJECT_PRESETS (single source).
       objects: [],
+      bin: { width: 0.30, depth: 0.34, wallHeight: 0.12, wallThickness: 0.012, bottomThickness: 0.012, position: [0.62, 0.55, 0] },
     },
     target: { minRadius: 0.01, maxRadius: 0.05, step: 0.005, defaultRadius: 0.02 },
   };
